@@ -14,6 +14,10 @@ export interface ServerInfo {
   supportedVersions: number[];
   features: Record<string, boolean>;
   setupRequired: boolean;
+  /** Whether THIS request must present the claim token to complete setup
+   * (ADR-0072): false from the local network. Absent on an older server, which
+   * always requires it — treat absent as true. */
+  setupClaimRequired?: boolean;
 }
 
 /** The first-run Enrichment consent decision (ADR-0032). `unset` means the
@@ -236,7 +240,8 @@ export interface DeviceInput {
 
 /** Request body for `POST /api/v1/setup` (first-Admin bootstrap). */
 export interface SetupRequest {
-  claimToken: string;
+  /** Omitted when the server says setupClaimRequired is false (ADR-0072). */
+  claimToken?: string;
   username: string;
   password: string;
 }

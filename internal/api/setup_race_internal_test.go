@@ -39,7 +39,7 @@ func TestASetupLosingARaceForTheUsernameIsABadRequest(t *testing.T) {
 
 	body := `{"claimToken":"` + svc.ClaimToken() + `","username":"Admin","password":"hunter2hunter2"}`
 	rec := httptest.NewRecorder()
-	handleSetup(svc)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(body)))
+	handleSetup(svc, false)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/setup", strings.NewReader(body)))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "BAD_REQUEST") {
 		t.Fatalf("setup losing the race = %d %s, want 400 BAD_REQUEST", rec.Code, rec.Body.String())
 	}

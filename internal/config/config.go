@@ -230,6 +230,13 @@ type Config struct {
 	// Validate error — see TrustedProxyPrefixes for why it cannot be skipped.
 	TrustedProxies []string
 
+	// SetupRequireClaim forces the first-Admin claim token for every origin.
+	// Default false: a request from the local network (ADR-0072) skips it. Set it
+	// when NAT hides client addresses and external traffic looks private.
+	//
+	// Env: OBELO_SETUP_REQUIRE_CLAIM.
+	SetupRequireClaim bool
+
 	// DataDir is the single writable data directory. It holds the SQLite
 	// database and, in later slices, filesystem caches (ADR-0007).
 	DataDir string
@@ -1002,6 +1009,11 @@ func FromEnv() Config {
 	//
 	// Note the absence of OBELO_TAILSCALE_AUTHKEY. It is not read here on purpose —
 	// see Config's Tailnet section.
+	if v := os.Getenv("OBELO_SETUP_REQUIRE_CLAIM"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.SetupRequireClaim = b
+		}
+	}
 	if v := os.Getenv("OBELO_TAILSCALE_ENABLED"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.TailnetEnabled = b

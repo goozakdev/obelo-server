@@ -311,7 +311,8 @@ export class ApiClient {
     return this.request<ServerInfo>("/server", { signal });
   }
 
-  /** `POST /api/v1/setup` — create the first Admin from the claim token. A 401
+  /** `POST /api/v1/setup` — create the first Admin (claim token only when the
+   * handshake's setupClaimRequired says so, ADR-0072). A 401
    * is handled by the caller (invalid claim shows on the form), not the global
    * handler. Does NOT log in or store a token; the caller proceeds to login. */
   setup(req: SetupRequest, signal?: AbortSignal): Promise<SetupResult> {

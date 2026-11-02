@@ -119,6 +119,13 @@ func WithTrustedProxies(cidrs ...string) Option {
 	return func(b *builder) { b.cfg.TrustedProxies = append(b.cfg.TrustedProxies, cidrs...) }
 }
 
+// WithSetupRequireClaim forces the first-Admin claim token for every origin
+// (OBELO_SETUP_REQUIRE_CLAIM, ADR-0072). Without it the harness's loopback
+// requests are local and setup skips the token.
+func WithSetupRequireClaim() Option {
+	return func(b *builder) { b.cfg.SetupRequireClaim = true }
+}
+
 // WithTranscodeCap sets the global concurrent-transcode cap (ADR-0009
 // governance; 0 = unlimited). The governance tests set it to 1 to drive the
 // SERVER_BUSY path — start one transcode, then assert a second transcode-

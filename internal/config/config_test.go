@@ -689,6 +689,18 @@ func TestTrustedProxiesFromEnv(t *testing.T) {
 	}
 }
 
+// TestSetupRequireClaimFromEnv: the claim token is waived for local origins by
+// default (ADR-0072); OBELO_SETUP_REQUIRE_CLAIM forces it everywhere.
+func TestSetupRequireClaimFromEnv(t *testing.T) {
+	if config.Defaults().SetupRequireClaim {
+		t.Error("default requires the claim token everywhere, want local-origin waiver")
+	}
+	t.Setenv("OBELO_SETUP_REQUIRE_CLAIM", "true")
+	if !config.FromEnv().SetupRequireClaim {
+		t.Error("OBELO_SETUP_REQUIRE_CLAIM=true did not set SetupRequireClaim")
+	}
+}
+
 // TestTrustedProxiesAcceptsBareAddress: an operator typing "127.0.0.1" for "the
 // proxy on this box" gets the narrowest possible reading of it — a single host —
 // rather than a boot failure over a missing /32. Leniency here can only ever

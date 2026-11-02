@@ -307,6 +307,11 @@ type Deps struct {
 	// the security property.
 	TrustedProxies []netip.Prefix
 
+	// SetupRequireClaim forces the first-Admin claim token for every origin
+	// (OBELO_SETUP_REQUIRE_CLAIM, ADR-0072). False lets local-network requests
+	// skip it.
+	SetupRequireClaim bool
+
 	// MarkerDetection is Marker detection (ADR-0065 §4): queued by a completed
 	// scan and by an Admin's "detect markers now" on a Show. MarkerDetectionToggle
 	// persists the per-Library toggle, which only a TV Library has. Either may be
@@ -360,12 +365,12 @@ func Handler(deps Deps) http.Handler {
 	// a catch-all "/" route (below) would otherwise shadow ServeMux's built-in
 	// 405 handling, so requireMethod gives us an enveloped 405 with an Allow
 	// header for non-GET requests to a known path.
-	mux.HandleFunc("/server", requireMethod(http.MethodGet, handleServerInfo(deps.Meta, deps.Auth, deps.Tailnet)))
+	mux.HandleFunc("/server", requireMethod(http.MethodGet, handleServerInfo(deps.Meta, deps.Auth, deps.Tailnet, deps.SetupRequireClaim)))
 
 	// Authentication spine (ADR-0013, ADR-0015). Setup and login are public;
 	// logout and the devices endpoints sit behind the bearer-auth middleware,
 	// which attaches the authenticated identity to the request context.
-	mux.HandleFunc("/setup", requireMethod(http.MethodPost, handleSetup(deps.Auth)))
+	mux.HandleFunc("/setup", requireMethod(http.MethodPost, handleSetup(deps.Auth, deps.SetupRequireClaim)))
 	mux.HandleFunc("/auth/login", requireMethod(http.MethodPost, handleLogin(deps.Auth)))
 	mux.HandleFunc("/auth/logout",
 		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleLogout(deps.Auth))))

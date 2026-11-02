@@ -126,7 +126,8 @@ func TestSetupMissingFieldsFixedMessage(t *testing.T) {
 // (setupRequired stays true, so a subsequent correct setup still works).
 func TestSetupWrongToken(t *testing.T) {
 	t.Parallel()
-	srv := testharness.New(t)
+	// Loopback is a local origin and skips the token (ADR-0072); force it.
+	srv := testharness.New(t, testharness.WithSetupRequireClaim())
 
 	var env errorEnvelope
 	status, body := srv.JSON(http.MethodPost, "/api/v1/setup", "", map[string]any{

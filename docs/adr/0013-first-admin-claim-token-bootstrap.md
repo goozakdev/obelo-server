@@ -1,3 +1,5 @@
+Superseded by ADR-0072.
+
 # First Admin bootstrap via claim token in logs
 
 On first start with an empty database (zero users), the server generates a one-time claim token and prints it to stdout / container logs. The setup wizard that creates the first Admin requires this token. Once the first Admin exists, setup permanently closes — the zero-users state cannot be re-entered without wiping the data directory.
