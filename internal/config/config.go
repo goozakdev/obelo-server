@@ -9,6 +9,7 @@ package config
 import (
 	"crypto/tls"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -1009,9 +1010,15 @@ func FromEnv() Config {
 	//
 	// Note the absence of OBELO_TAILSCALE_AUTHKEY. It is not read here on purpose —
 	// see Config's Tailnet section.
-	if v := os.Getenv("OBELO_SETUP_REQUIRE_CLAIM"); v != "" {
+	// OBELO_SETUP_REQUIRE_CLAIM is the exception to the fail-open rule above: it is
+	// a security control (ADR-0072), so a value that cannot be read forces the token
+	// rather than silently waiving it.
+	if v := strings.TrimSpace(os.Getenv("OBELO_SETUP_REQUIRE_CLAIM")); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.SetupRequireClaim = b
+		} else {
+			log.Printf("obelo: OBELO_SETUP_REQUIRE_CLAIM=%q is not a boolean; treating it as true (claim token required from every origin)", v)
+			c.SetupRequireClaim = true
 		}
 	}
 	if v := os.Getenv("OBELO_TAILSCALE_ENABLED"); v != "" {

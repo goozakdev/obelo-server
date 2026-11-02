@@ -209,7 +209,10 @@ By default the server listens on `:8080` and stores state in `./data`.
 
 Everything in Obelo is authenticated, so the very first admin is
 bootstrapped with a **one-time claim token** printed to the server's logs on
-first start (when the database has no users yet):
+first start (when the database has no users yet). The token is not needed when
+you set up from loopback, a private LAN or a tailnet address, unless
+`OBELO_SETUP_REQUIRE_CLAIM` is set; it is required from public addresses
+([ADR-0072](docs/adr/0072-first-admin-setup-is-open-to-the-local-network.md)):
 
 ```
 obelo: no users yet — first-Admin claim token: <token>
@@ -241,6 +244,7 @@ All configuration is via `OBELO_*` environment variables. Common ones:
 | `OBELO_ACME_EMAIL`                | —         | Optional contact for the CA's expiry notices.                  |
 | `OBELO_ACME_DIRECTORY`            | Let's Encrypt | ACME directory URL; point at staging while setting up.     |
 | `OBELO_TRUSTED_PROXIES`           | —         | CIDRs whose `X-Forwarded-*` headers are believed. See below.   |
+| `OBELO_SETUP_REQUIRE_CLAIM`       | `false`   | Require the first-Admin claim token from every origin, not just public ones. Unparseable values count as `true`. |
 | `OBELO_DATA_DIR`                  | `./data`  | Writable data directory (DB + caches).                         |
 | `OBELO_SCAN_INTERVAL`             | `1h`      | Scheduled incremental scan cadence (`0` disables).             |
 | `OBELO_LINK_SYNC_INTERVAL`        | `1h`      | How often a linked server's libraries are pulled again (`0` turns background refresh off). |

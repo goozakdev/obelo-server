@@ -701,6 +701,23 @@ func TestSetupRequireClaimFromEnv(t *testing.T) {
 	}
 }
 
+// TestSetupRequireClaimFailsClosed: this knob is a security control, so a value
+// ParseBool cannot read forces the token (ADR-0072) instead of being ignored.
+func TestSetupRequireClaimFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		val  string
+		want bool
+	}{
+		{"yes", true}, {"on", true}, {" true", true}, {"garbage", true},
+		{"false", false}, {"0", false}, {" false ", false}, {"", false},
+	} {
+		t.Setenv("OBELO_SETUP_REQUIRE_CLAIM", tc.val)
+		if got := config.FromEnv().SetupRequireClaim; got != tc.want {
+			t.Errorf("OBELO_SETUP_REQUIRE_CLAIM=%q: SetupRequireClaim = %v, want %v", tc.val, got, tc.want)
+		}
+	}
+}
+
 // TestTrustedProxiesAcceptsBareAddress: an operator typing "127.0.0.1" for "the
 // proxy on this box" gets the narrowest possible reading of it — a single host —
 // rather than a boot failure over a missing /32. Leniency here can only ever
