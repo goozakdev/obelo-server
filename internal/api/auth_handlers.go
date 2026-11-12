@@ -58,13 +58,35 @@ type setupResponse struct {
 	User userJSON `json:"user"`
 }
 
-func handleSetup(svc *auth.Service) http.HandlerFunc {
+// setupClaimRequired reports whether setup from this request needs the claim
+// token: always when the operator forces it, otherwise unless the request is
+// from the local network (ADR-0072).
+func setupClaimRequired(r *http.Request, requireClaim bool) bool {
+	if requireClaim {
+		return true
+	}
+	o, ok := requestOriginFrom(r.Context())
+	if !ok {
+		o = resolveOrigin(r, nil)
+	}
+	return !o.Local
+}
+
+func handleSetup(svc *auth.Service, requireClaim bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req setupRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		user, err := svc.Setup(r.Context(), req.ClaimToken, req.Username, req.Password)
+		var (
+			user store.User
+			err  error
+		)
+		if setupClaimRequired(r, requireClaim) {
+			user, err = svc.Setup(r.Context(), req.ClaimToken, req.Username, req.Password)
+		} else {
+			user, err = svc.SetupLocal(r.Context(), req.Username, req.Password)
+		}
 		switch {
 		case errors.Is(err, auth.ErrSetupClosed):
 			writeError(w, http.StatusForbidden, codeSetupClosed,

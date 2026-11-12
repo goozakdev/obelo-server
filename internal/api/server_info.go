@@ -27,6 +27,9 @@ type serverInfoResponse struct {
 	SupportedVersions []int           `json:"supportedVersions"`
 	Features          map[string]bool `json:"features"`
 	SetupRequired     bool            `json:"setupRequired"`
+	// SetupClaimRequired is whether THIS request must present the claim token to
+	// complete setup (ADR-0072). Always false when SetupRequired is false.
+	SetupClaimRequired bool `json:"setupClaimRequired"`
 
 	// LinkProtocolVersion is the server-to-server linking contract's version
 	// (ADR-0055 §3), and it is TOP-LEVEL rather than a feature flag because it is
@@ -65,7 +68,7 @@ type serverInfoResponse struct {
 // It is [Unauthenticated] and STAYS SO. It reads a bearer when one is offered,
 // for the single purpose of deciding whether to include TailnetURL — see
 // tailnetURLFor for why that must never become a 401.
-func handleServerInfo(meta *server.Metadata, authSvc *auth.Service, node *tailnet.Manager) http.HandlerFunc {
+func handleServerInfo(meta *server.Metadata, authSvc *auth.Service, node *tailnet.Manager, requireClaim bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		info, err := meta.Info()
 		if err != nil {
@@ -80,6 +83,7 @@ func handleServerInfo(meta *server.Metadata, authSvc *auth.Service, node *tailne
 			SupportedVersions:   info.SupportedVersions,
 			Features:            info.Features,
 			SetupRequired:       info.SetupRequired,
+			SetupClaimRequired:  info.SetupRequired && setupClaimRequired(r, requireClaim),
 			LinkProtocolVersion: info.LinkProtocolVersion,
 			TailnetURL:          tailnetURLFor(r, authSvc, node),
 		})

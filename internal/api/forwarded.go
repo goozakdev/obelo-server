@@ -66,6 +66,10 @@ type requestOrigin struct {
 	// OBELO_TRUSTED_PROXIES allowlist, i.e. when its X-Forwarded-* claims may be
 	// believed (redirectBaseURL reads it).
 	TrustedPeer bool
+	// Local is true when the request provably originates on the local network
+	// (isLocalAddr on the resolved ClientIP) AND no forwarding header went
+	// unresolved. It gates the claim-token waiver on POST /setup (ADR-0072).
+	Local bool
 }
 
 // resolveRequestOrigin is the middleware that performs the trust decision once
@@ -88,13 +92,22 @@ func resolveOrigin(r *http.Request, trusted trustedProxies) requestOrigin {
 	// The gate. Everything below this line reads attacker-supplied bytes; nothing
 	// below it runs unless an operator named this peer.
 	if len(trusted) == 0 || !trusted.has(parseHostAddr(peer)) {
+		// A forwarding header we are not allowed to read means the peer is
+		// (probably) a proxy hiding the real client, so its private-looking
+		// address says nothing about locality (ADR-0072).
+		o.Local = isLocalAddr(parseHostAddr(peer)) && !hasForwardingHeader(r)
 		return o
 	}
 	o.TrustedPeer = true
 
+	resolved := false
 	if ip, ok := forwardedFor(r, trusted); ok {
 		o.ClientIP = ip
+		resolved = true
 	}
+	// Local only when the answer is the peer itself (no forwarding headers) or a
+	// forwarded address a trusted peer vouched for.
+	o.Local = isLocalAddr(parseHostAddr(o.ClientIP)) && (resolved || !hasForwardingHeader(r))
 	// r.TLS wins outright and is never turned off by a header: we terminated that
 	// handshake ourselves, so it is the one scheme signal that is not hearsay. The
 	// header can only ever add HTTPS, never remove it.
@@ -102,6 +115,28 @@ func resolveOrigin(r *http.Request, trusted trustedProxies) requestOrigin {
 		o.HTTPS = true
 	}
 	return o
+}
+
+// hasForwardingHeader reports whether the request carries any header by which a
+// proxy conventionally names the original client.
+func hasForwardingHeader(r *http.Request) bool {
+	return len(r.Header.Values("X-Forwarded-For")) > 0 ||
+		len(r.Header.Values("Forwarded")) > 0 ||
+		len(r.Header.Values("X-Real-IP")) > 0
+}
+
+// cgnat is the tailnet / carrier-grade NAT range, which netip.IsPrivate omits.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// isLocalAddr reports whether addr is a loopback, private (RFC 1918 / fc00::/7),
+// link-local unicast, or tailnet (100.64.0.0/10) address. An invalid address is
+// never local.
+func isLocalAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || cgnat.Contains(addr)
 }
 
 // forwardedFor walks X-Forwarded-For RIGHT TO LEFT and returns the first address

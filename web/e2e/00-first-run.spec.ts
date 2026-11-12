@@ -1,12 +1,10 @@
 import { test, expect } from "@playwright/test";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 // End-to-end auth + first-run flow against the REAL embedded Go server (issue
 // 02 acceptance criteria). This is a SERIAL describe because it owns the single
-// booted server's one-time first-run state: the first test consumes the claim
-// token to create the Admin (closing setup permanently for that process), then
+// booted server's one-time first-run state: the first test creates the Admin
+// (no claim token: localhost is a local origin, ADR-0072), closing setup
+// permanently for that process, then
 // later tests log that Admin in and out. Token/media-cookie wiring on the server
 // side is covered by the Go tests; here we focus on the browser auth flows.
 //
@@ -16,26 +14,8 @@ import { fileURLToPath } from "node:url";
 // the setup screen never appears. On a REUSED dev server that is already set
 // up (reuseExistingServer), the first test skips instead of failing.
 
-const here = dirname(fileURLToPath(import.meta.url));
-const CLAIM_TOKEN_FILE = join(here, ".claim-token");
-
 const ADMIN_USER = "operator";
 const ADMIN_PASS = "correct horse battery staple";
-
-// The boot harness scrapes the claim token from the server logs and writes it to
-// a file (mirroring an operator reading the logs). Poll briefly in case the file
-// lands just after the server's /api/v1/server readiness check.
-function readClaimToken(): string {
-  for (let i = 0; i < 50; i++) {
-    try {
-      const tok = readFileSync(CLAIM_TOKEN_FILE, "utf8").trim();
-      if (tok) return tok;
-    } catch {
-      // not written yet
-    }
-  }
-  throw new Error(`claim token file not found at ${CLAIM_TOKEN_FILE}`);
-}
 
 test.describe.serial("first-run, login, logout, and the 401 path", () => {
   test("fresh server: setup creates the first Admin, lands logged in, and survives reload", async ({ page, request }) => {
@@ -49,16 +29,11 @@ test.describe.serial("first-run, login, logout, and the 401 path", () => {
     // The boot gate read setupRequired=true and routed to setup.
     await expect(page.getByTestId("setup-screen")).toBeVisible();
 
-    // A wrong claim token surfaces the API's error message and does NOT proceed.
-    await page.getByTestId("setup-claim-token").fill("definitely-wrong-token");
+    // The e2e server is reached from localhost, a local origin (ADR-0072), so the
+    // form asks for no claim token.
+    await expect(page.getByTestId("setup-claim-token")).toHaveCount(0);
     await page.getByTestId("setup-username").fill(ADMIN_USER);
     await page.getByTestId("setup-password").fill(ADMIN_PASS);
-    await page.getByTestId("setup-submit").click();
-    await expect(page.getByTestId("setup-error")).toBeVisible();
-    await expect(page.getByTestId("setup-screen")).toBeVisible();
-
-    // The real claim token creates the Admin and auto-logs-in → Home.
-    await page.getByTestId("setup-claim-token").fill(readClaimToken());
     await page.getByTestId("setup-submit").click();
 
     await expect(page.getByTestId("home-screen")).toBeVisible();

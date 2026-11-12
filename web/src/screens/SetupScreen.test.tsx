@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "../auth/session";
 import type { ApiClient } from "../api/client";
 import { ServerInfoStateProvider } from "../serverInfoContext";
+import type { ServerState } from "../useServerInfo";
 
 // SetupScreen — first run (ADR-0013) plus the metadata-services decision that is
 // now a step of it (ADR-0032). The apiClient is the one seam; the router and the
@@ -52,11 +53,11 @@ function authStubClient(): ApiClient {
   } as unknown as ApiClient;
 }
 
-function renderSetup(refresh: () => void = () => {}) {
+function renderSetup(refresh: () => void = () => {}, state: ServerState = { status: "loading" }) {
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <MemoryRouter initialEntries={["/setup"]}>
-        <ServerInfoStateProvider state={{ status: "loading" }} refresh={refresh}>
+        <ServerInfoStateProvider state={state} refresh={refresh}>
           <AuthProvider client={authStubClient()}>{children}</AuthProvider>
         </ServerInfoStateProvider>
       </MemoryRouter>
@@ -73,7 +74,8 @@ function renderSetup(refresh: () => void = () => {}) {
 
 // Fill in step 1 and submit it — the precondition for every metadata-step case.
 async function createAdmin(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(screen.getByTestId("setup-claim-token"), "CLAIM-123");
+  const token = screen.queryByTestId("setup-claim-token");
+  if (token) await user.type(token, "CLAIM-123");
   await user.type(screen.getByTestId("setup-username"), "operator");
   await user.type(screen.getByTestId("setup-password"), "hunter2hunter2");
   await user.click(screen.getByTestId("setup-submit"));
@@ -88,6 +90,47 @@ beforeEach(() => {
   });
   getEnrichmentConsent.mockReset().mockResolvedValue({ state: "unset", credentialSource: "bootstrap" });
   setEnrichmentConsent.mockReset().mockResolvedValue({ state: "granted" });
+});
+
+function readyState(setupClaimRequired?: boolean): ServerState {
+  return {
+    status: "ready",
+    info: {
+      id: "srv1",
+      name: "Test",
+      version: "test",
+      supportedVersions: [1],
+      features: {},
+      setupRequired: true,
+      setupClaimRequired,
+    },
+  };
+}
+
+describe("SetupScreen claim token (ADR-0072)", () => {
+  it("asks for the claim token and sends it when the server requires it", async () => {
+    const user = userEvent.setup();
+    renderSetup(() => {}, readyState(true));
+    expect(screen.getByTestId("setup-claim-token")).toBeInTheDocument();
+    await createAdmin(user);
+    await waitFor(() =>
+      expect(setup).toHaveBeenCalledWith({ claimToken: "CLAIM-123", username: "operator", password: "hunter2hunter2" }),
+    );
+  });
+
+  it("still asks for it while the handshake is unread or from an older server", () => {
+    renderSetup();
+    expect(screen.getByTestId("setup-claim-token")).toBeInTheDocument();
+  });
+
+  it("hides the token field and omits it when the server waives it", async () => {
+    const user = userEvent.setup();
+    renderSetup(() => {}, readyState(false));
+    expect(screen.queryByTestId("setup-claim-token")).not.toBeInTheDocument();
+    expect(screen.queryByText(/claim token/i)).not.toBeInTheDocument();
+    await createAdmin(user);
+    await waitFor(() => expect(setup).toHaveBeenCalledWith({ username: "operator", password: "hunter2hunter2" }));
+  });
 });
 
 describe("SetupScreen first-run metadata decision", () => {

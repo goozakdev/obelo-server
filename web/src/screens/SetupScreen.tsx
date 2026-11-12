@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { apiClient } from "../api/client";
 import { useAuth } from "../auth/session";
 import { USERNAME_RULE } from "../auth/usernameRule";
-import { useServerInfoRefresh } from "../serverInfoContext";
+import { useOptionalServerState, useServerInfoRefresh } from "../serverInfoContext";
 import type { MetadataCredentialSource } from "../api/types";
 import {
   CONSENT_DECLINE_LABEL,
@@ -17,8 +17,10 @@ import { errorMessage } from "./errorMessage";
 // First-run setup (PRD user stories 1–2). Shown when the handshake reports
 // setupRequired. Two steps:
 //
-//   1. credentials — paste the claim token (printed in the server logs, ADR-0013)
-//      plus a username/password to create the first Admin, then auto-login.
+//   1. credentials — a username/password to create the first Admin, then
+//      auto-login. From outside the local network the claim token (printed in the
+//      server logs) is also needed; the handshake's setupClaimRequired says
+//      whether it is (ADR-0072, superseding ADR-0013).
 //   2. metadata    — decide whether this server may contact TMDB / fanart.tv
 //      (the ADR-0032 consent gate), before it ever has.
 //
@@ -61,6 +63,11 @@ export default function SetupScreen() {
   // refuses a second setup.
   const created = useRef<{ username: string; password: string } | null>(null);
   const refreshServerInfo = useServerInfoRefresh();
+  // Show the token field unless the handshake affirmatively says it is waived: an
+  // unread handshake or an older server (field absent) still needs the token.
+  const serverState = useOptionalServerState();
+  const claimRequired =
+    serverState?.status !== "ready" || serverState.info.setupClaimRequired !== false;
 
   // Re-read the handshake as the wizard ends: its `setupRequired` is now false, and
   // a stale true would send a later /login (after a logout) back to /setup. Not
@@ -76,7 +83,9 @@ export default function SetupScreen() {
     setSubmitting(true);
     try {
       if (!created.current) {
-        await apiClient.setup({ claimToken, username, password });
+        await apiClient.setup(
+          claimRequired ? { claimToken, username, password } : { username, password },
+        );
         created.current = { username, password };
       }
       // Auto-login with the just-created credentials; every call after this one is
@@ -188,22 +197,25 @@ export default function SetupScreen() {
       <form className="auth-card" onSubmit={onSubmit}>
         <h1 className="auth-title">Set up your server</h1>
         <p className="auth-subtitle">
-          This server has no admin yet. Paste the claim token from the server
-          logs and choose your admin credentials.
+          {claimRequired
+            ? "This server has no admin yet. Paste the claim token from the server logs and choose your admin credentials."
+            : "This server has no admin yet. Choose your admin credentials."}
         </p>
 
-        <label className="field">
-          <span className="field-label">Claim token</span>
-          <input
-            data-testid="setup-claim-token"
-            className="field-input"
-            type="text"
-            autoComplete="off"
-            value={claimToken}
-            onChange={(e) => setClaimToken(e.target.value)}
-            required
-          />
-        </label>
+        {claimRequired && (
+          <label className="field">
+            <span className="field-label">Claim token</span>
+            <input
+              data-testid="setup-claim-token"
+              className="field-input"
+              type="text"
+              autoComplete="off"
+              value={claimToken}
+              onChange={(e) => setClaimToken(e.target.value)}
+              required
+            />
+          </label>
+        )}
 
         <label className="field">
           <span className="field-label">Username</span>

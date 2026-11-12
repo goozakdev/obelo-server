@@ -280,6 +280,17 @@ func (s *Service) SetupRequired() (bool, error) {
 // the claim token has already been checked — a caller with the wrong token never
 // gets as far as costing us a derivation.
 func (s *Service) Setup(ctx context.Context, claimToken, username, password string) (store.User, error) {
+	return s.setup(ctx, claimToken, true, username, password)
+}
+
+// SetupLocal is Setup for a request from the local network (ADR-0072): the claim
+// token is neither required nor read. Everything else — closed once any User
+// exists, credential checks, the race guard — is identical.
+func (s *Service) SetupLocal(ctx context.Context, username, password string) (store.User, error) {
+	return s.setup(ctx, "", false, username, password)
+}
+
+func (s *Service) setup(ctx context.Context, claimToken string, tokenRequired bool, username, password string) (store.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -291,7 +302,7 @@ func (s *Service) Setup(ctx context.Context, claimToken, username, password stri
 	if n > 0 || s.claimToken == "" {
 		return store.User{}, ErrSetupClosed
 	}
-	if claimToken == "" || subtle.ConstantTimeCompare([]byte(claimToken), []byte(s.claimToken)) != 1 {
+	if tokenRequired && (claimToken == "" || subtle.ConstantTimeCompare([]byte(claimToken), []byte(s.claimToken)) != 1) {
 		return store.User{}, ErrInvalidClaimToken
 	}
 	username = localUsername(username)

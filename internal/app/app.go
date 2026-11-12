@@ -582,7 +582,11 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 	// is empty and nothing is logged.
 	if tok := authSvc.ClaimToken(); tok != "" {
 		log.Printf("obelo: no users yet — first-Admin claim token: %s", tok)
-		log.Printf("obelo: complete setup via POST /api/v1/setup with this claimToken")
+		if cfg.SetupRequireClaim {
+			log.Printf("obelo: complete setup in the browser; the claim token is required from every origin (OBELO_SETUP_REQUIRE_CLAIM)")
+		} else {
+			log.Printf("obelo: complete setup in the browser from the local network; the claim token is needed only from outside it")
+		}
 	}
 
 	librarySvc := library.NewService(db)
@@ -1393,6 +1397,9 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 		// Which upstreams may assert a client address / original scheme
 		// (OBELO_TRUSTED_PROXIES). Empty trusts nothing — see api/forwarded.go.
 		TrustedProxies: trustedProxies,
+
+		// Force the first-Admin claim token for every origin (ADR-0072).
+		SetupRequireClaim: cfg.SetupRequireClaim,
 
 		// The password-flow Sign-in providers and their Admin order (ADR-0063).
 		SignInProviders: signInSource,

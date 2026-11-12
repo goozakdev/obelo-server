@@ -9,6 +9,7 @@ package config
 import (
 	"crypto/tls"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -229,6 +230,13 @@ type Config struct {
 	// Env: OBELO_TRUSTED_PROXIES (comma-separated). An unparseable entry is a
 	// Validate error — see TrustedProxyPrefixes for why it cannot be skipped.
 	TrustedProxies []string
+
+	// SetupRequireClaim forces the first-Admin claim token for every origin.
+	// Default false: a request from the local network (ADR-0072) skips it. Set it
+	// when NAT hides client addresses and external traffic looks private.
+	//
+	// Env: OBELO_SETUP_REQUIRE_CLAIM.
+	SetupRequireClaim bool
 
 	// DataDir is the single writable data directory. It holds the SQLite
 	// database and, in later slices, filesystem caches (ADR-0007).
@@ -1002,6 +1010,17 @@ func FromEnv() Config {
 	//
 	// Note the absence of OBELO_TAILSCALE_AUTHKEY. It is not read here on purpose —
 	// see Config's Tailnet section.
+	// OBELO_SETUP_REQUIRE_CLAIM is the exception to the fail-open rule above: it is
+	// a security control (ADR-0072), so a value that cannot be read forces the token
+	// rather than silently waiving it.
+	if v := strings.TrimSpace(os.Getenv("OBELO_SETUP_REQUIRE_CLAIM")); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.SetupRequireClaim = b
+		} else {
+			log.Printf("obelo: OBELO_SETUP_REQUIRE_CLAIM=%q is not a boolean; treating it as true (claim token required from every origin)", v)
+			c.SetupRequireClaim = true
+		}
+	}
 	if v := os.Getenv("OBELO_TAILSCALE_ENABLED"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.TailnetEnabled = b
