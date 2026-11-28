@@ -118,6 +118,12 @@ type hlsRuntime struct {
 	startMu sync.Mutex
 	started bool
 
+	// launching is true from EnsureStarted's first launch attempt until it returns
+	// (HW probe and CPU fallback included). Startup status reads it under mu, never
+	// startMu, to avoid reporting `failed` while a fallback may still recover.
+	// Guarded by mu.
+	launching bool
+
 	// mu guards the mutable job state below: the running job, its cancel func, and
 	// the segment index it was started to produce from (startNumber). Realign and
 	// teardown both mutate these and must be serialized.
@@ -138,6 +144,10 @@ type hlsRuntime struct {
 	// reason). The sequential gate reads it: once the job is done, the last segment
 	// (which has no successor) is complete and servable. Cleared on each (re)launch.
 	jobExited bool
+	// jobExitErr is the exit error of the job jobExited describes: nil for a clean
+	// finish or a deliberate kill, non-nil for a genuine failure. Startup status reads
+	// it to tell a finished short clip from a dead job.
+	jobExitErr error
 	// reencoding is set while the current job re-encodes a stream
 	// (transcode.Reencodes): a transcode, or a copy re-encoding its audio after a
 	// realignment or for a rendition the client cannot decode. Cleared when the
@@ -176,11 +186,18 @@ func (rt *hlsRuntime) EnsureStarted() error {
 		return os.ErrClosed
 	}
 	err := os.MkdirAll(rt.scratchDir, 0o755)
+	if err == nil {
+		rt.launching = true
+	}
 	rt.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err := rt.launchInitial(); err != nil {
+	err = rt.launchInitial()
+	rt.mu.Lock()
+	rt.launching = false
+	rt.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	rt.started = true
@@ -304,6 +321,7 @@ func (rt *hlsRuntime) startLocked(seek transcode.SeekOffset) error {
 	// realign/teardown also unblocks this Wait. The buffer (cap 1) means the send
 	// never blocks even when the channel is unread.
 	rt.jobExited = false
+	rt.jobExitErr = nil
 	exited := make(chan error, 1)
 	rt.exited = exited
 	done := make(chan struct{})
@@ -324,6 +342,7 @@ func (rt *hlsRuntime) startLocked(seek transcode.SeekOffset) error {
 		superseded := rt.exited != exited
 		if !superseded {
 			rt.jobExited = true
+			rt.jobExitErr = err
 			rt.reencoding = false
 		}
 		rt.mu.Unlock()
@@ -580,6 +599,16 @@ func (rt *hlsRuntime) segmentPath(name string) string {
 	return filepath.Join(rt.scratchDir, name)
 }
 
+// synthesizesPlaylist reports whether the server hands out its own synthesized
+// playlist. It does only when it owns the playlist AND knows how many segments to
+// list (a known File duration). Without that it cannot synthesize a complete VOD
+// playlist, so it falls back to ffmpeg's own — the realignment path still works for
+// any segment ffmpeg names, it just isn't index-bounded. Startup status shares this
+// so its ready rule always matches what the client actually waits on.
+func (rt *hlsRuntime) synthesizesPlaylist() bool {
+	return rt.ownsPlaylist && (rt.segmentCount > 0 || len(rt.boundaries) > 1)
+}
+
 // playlist returns the media-playlist bytes for the session. For a server-owned
 // (transcode) runtime it synthesizes a stable VOD playlist from the File duration —
 // the same set of segment names regardless of how ffmpeg is currently positioned —
@@ -587,11 +616,7 @@ func (rt *hlsRuntime) segmentPath(name string) string {
 // (ownsPlaylist false) it waits for and returns ffmpeg's own playlist, unchanged
 // from slice 1.
 func (rt *hlsRuntime) playlist() ([]byte, error) {
-	// Own the playlist only when we know how many segments to list (a known File
-	// duration). Without that we cannot synthesize a complete VOD playlist, so fall
-	// back to ffmpeg's own — the realignment path still works for any segment ffmpeg
-	// names, it just isn't index-bounded.
-	if rt.ownsPlaylist && (rt.segmentCount > 0 || len(rt.boundaries) > 1) {
+	if rt.synthesizesPlaylist() {
 		return []byte(rt.synthPlaylist()), nil
 	}
 	return waitReadFile(rt.playlistPath(), hlsManifestTimeout)

@@ -1553,9 +1553,12 @@ func (f FFmpeg) Start(ctx context.Context, args []string) (Job, error) {
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	// -progress goes to stdout, free because every output is a file; the stderr tail
+	// keeps working for error logs.
+	cmd := exec.CommandContext(ctx, bin, append(append([]string(nil), progressArgs...), args...)...)
 	j := &ffmpegJob{cmd: cmd}
 	cmd.Stderr = &j.stderr
+	cmd.Stdout = &j.progress
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("transcode: starting ffmpeg: %w", err)
 	}
@@ -1568,9 +1571,14 @@ func (f FFmpeg) Start(ctx context.Context, args []string) (Job, error) {
 type ffmpegJob struct {
 	cmd    *exec.Cmd
 	stderr tailBuffer
-	mu     sync.Mutex
-	killed bool
+	// progress parses the -progress stream on stdout live.
+	progress progressParser
+	mu       sync.Mutex
+	killed   bool
 }
+
+// Progress is the latest parsed -progress state of the running job.
+func (j *ffmpegJob) Progress() Progress { return j.progress.Snapshot() }
 
 func (j *ffmpegJob) Wait() error {
 	err := j.cmd.Wait()

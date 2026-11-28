@@ -1019,6 +1019,17 @@ func handleSessionSubtree(deps Deps) http.HandlerFunc {
 			requireMethod(http.MethodGet, requireAuth(deps.Auth, handleSessionMarkers(svc, deps.MarkerFetch, deps.MarkerAutoSkip, id)))(w, r)
 			return
 		}
+		// GET {id}/startup: how far the session's ffmpeg is from first playable
+		// segments, polled by the player while a transcode starts (ADR-0073). Read-only,
+		// owner-only; bearer or media cookie like the HLS artifacts it is polled beside.
+		if id, ok := strings.CutSuffix(rest, "/startup"); ok {
+			if id == "" || strings.Contains(id, "/") {
+				writeError(w, http.StatusNotFound, codeNotFound, "resource not found", nil)
+				return
+			}
+			requireMethod(http.MethodGet, requireAuthAllowCookie(deps.Auth, handleSessionStartup(svc, id)))(w, r)
+			return
+		}
 		// GET {id}/seekPreviews/{n}.jpg: a sheet of the session's File, the session-id
 		// twin of /stream/{token}/seekPreviews/{n}.jpg (a Linked Library's relay spends
 		// it). Read-only, so bearer or media cookie like /stream.
