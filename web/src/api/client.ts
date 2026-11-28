@@ -147,6 +147,7 @@ import type {
   WatchStateResult,
   WebReference,
   Marker,
+  StartupStatus,
   SignInProvidersView,
   LyricProvidersView,
   GroupMappingRule,
@@ -2513,6 +2514,17 @@ export class ApiClient {
       { signal },
     );
     return res.markers ?? [];
+  }
+
+  /** `GET /api/v1/sessions/{id}/startup` — how far a session's transcode/remux is
+   * from serving its first segments (ADR-0073), polled by the player until the
+   * first frame. A 404 (session gone) is an ApiError; the poller treats any failure
+   * as "stop polling", never as a playback error. */
+  getStartupStatus(sessionId: string, signal?: AbortSignal): Promise<StartupStatus> {
+    return this.request<StartupStatus>(
+      `/sessions/${encodeURIComponent(sessionId)}/startup`,
+      { signal },
+    );
   }
 
   /** `GET /api/v1/libraries/{id}/marker-detection` (Admin) — whether Marker

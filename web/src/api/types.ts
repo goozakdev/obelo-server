@@ -3282,6 +3282,20 @@ export interface SeriesSlotsRaw {
   slots?: MatcherSlotRaw[];
 }
 
+/** The phases of a session's startup (`GET /api/v1/sessions/{id}/startup`). */
+export type StartupState = "pending" | "starting" | "encoding" | "ready" | "failed";
+
+/** A session's startup progress, polled until the first frame (ADR-0073).
+ * `progress` is 0..1; `encodedSeconds`/`targetSeconds` say how much of the first
+ * segments exist; `speed` is the encode rate relative to real time. */
+export interface StartupStatus {
+  state: StartupState;
+  progress: number;
+  encodedSeconds: number;
+  targetSeconds: number;
+  speed: number;
+}
+
 /** A Marker (ADR-0065): a timed span of the playing File a player can offer to
  * skip. `kind` is one of the four the server stores today (intro | recap |
  * credits | preview), typed as a plain string so a kind a later server adds is

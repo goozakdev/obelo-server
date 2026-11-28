@@ -549,3 +549,30 @@ describe("ApiClient.markLyricsWrong", () => {
     await expect(client.markLyricsWrong("t1", "answer-1")).rejects.toMatchObject({ status: 403 });
   });
 });
+
+describe("ApiClient.getStartupStatus", () => {
+  it("GETs the session's startup endpoint with the id encoded", async () => {
+    const seen: string[] = [];
+    const body = { state: "encoding", progress: 0.5, encodedSeconds: 4, targetSeconds: 8, speed: 2 };
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      seen.push(`${(init.method ?? "GET").toUpperCase()} ${url}`);
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const client = new ApiClient({ fetchImpl, tokenStore: memoryTokenStore("tok") });
+    await expect(client.getStartupStatus("s/1")).resolves.toEqual(body);
+    expect(seen).toEqual(["GET /api/v1/sessions/s%2F1/startup"]);
+  });
+
+  it("rejects with the 404 ApiError for an unknown session", async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "gone" } }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    const client = new ApiClient({ fetchImpl, tokenStore: memoryTokenStore("tok") });
+    await expect(client.getStartupStatus("s1")).rejects.toMatchObject({ status: 404 });
+  });
+});

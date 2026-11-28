@@ -19,6 +19,8 @@ import Poster from "../browse/Poster";
 import { albumArtworkUrl } from "../browse/albumArt";
 import { attachHls, type HlsAttachment } from "./hls";
 import { useCoverRefresh } from "./useCoverRefresh";
+import { useStartupStatus } from "./useStartupStatus";
+import StartupOverlay from "./StartupOverlay";
 import { usePlayerSession, type PlayerPreference } from "./usePlayerSession";
 import OnlinePlayer from "./OnlinePlayer";
 import {
@@ -1477,6 +1479,20 @@ function CurrentPlayer({
   // keeps its progressive `src` and never enters here.
   const streamUrl = status.kind === "ready" ? status.decision.streamUrl : null;
   const tier = status.kind === "ready" ? status.decision.tier : null;
+  // Startup progress (ADR-0073): an HLS session polls its startup status from
+  // negotiate until the first frame plays (`playing`), a frame is loaded while paused
+  // (`loadeddata`), a player error, or unmount.
+  // Keyed by session so a re-negotiation (recover, seek-realign) starts over.
+  const startupSessionId = status.kind === "ready" ? status.decision.sessionId : null;
+  const [startupDoneSessionId, setStartupDoneSessionId] = useState<string | null>(null);
+  const startup = useStartupStatus(
+    startupSessionId,
+    video &&
+      tier != null &&
+      isHlsTier(tier) &&
+      startupDoneSessionId !== startupSessionId &&
+      !hlsError,
+  );
   // The live HLS attachment (hls.js / native), kept in state so the captions
   // effect can drive its in-band subtitle selection once it's ready (slice 03).
   const [hlsAttachment, setHlsAttachment] = useState<HlsAttachment | null>(null);
@@ -2119,6 +2135,13 @@ function CurrentPlayer({
               onDurationChange={onDurationChange}
               onTimeUpdate={onTimeUpdate}
               onPlay={onPlay}
+              onPlaying={() => setStartupDoneSessionId(status.decision.sessionId)}
+              onLoadedData={(e) => {
+                // A paused start (autoplay blocked, or a change while paused) never
+                // fires `playing`; a decoded frame is the end of startup then.
+                if (e.currentTarget.paused) setStartupDoneSessionId(status.decision.sessionId);
+              }}
+              onError={() => setStartupDoneSessionId(status.decision.sessionId)}
               onPause={onPause}
               onSeeked={onSeeked}
               onEnded={onEnded}
@@ -2145,6 +2168,7 @@ function CurrentPlayer({
                   />
                 ))}
             </video>
+            {startup && <StartupOverlay status={startup} />}
           </div>
 
           {/* No on-screen stage overlay controls: on the stage — windowed OR

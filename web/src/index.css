@@ -2253,6 +2253,58 @@ body {
 }
 .now-playing-surface-media {
   display: block;
+  position: relative;
+}
+
+/* Startup progress over the video, from session-ready until the first frame
+   (ADR-0073). Theme tokens only, so scrim and text follow light and dark. */
+.startup-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  pointer-events: none;
+}
+.startup-overlay-label {
+  color: var(--text);
+  font-size: 0.95rem;
+}
+.startup-overlay-track {
+  width: min(16rem, 60%);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  overflow: hidden;
+}
+.startup-overlay-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s linear;
+}
+.startup-overlay-spinner {
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 3px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: startup-overlay-spin 0.9s linear infinite;
+}
+@keyframes startup-overlay-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .startup-overlay-spinner {
+    animation-duration: 3s;
+  }
+  .startup-overlay-fill {
+    transition: none;
+  }
 }
 
 /* Immersive stage: a full-viewport black overlay, the video centered and scaled to
