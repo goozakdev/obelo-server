@@ -110,7 +110,7 @@ Four credential transports, each honored only where stated:
 
 **The stream token does not soften that refusal — it is what removed the need to bend it.** The two are different credentials in different places, and the distinction is the entire reason one is allowed in a URL and the other is not. `?token=` carries the **account** bearer: permanent (there is no `expires_at` on it), authorising every read and every mutation in the API, for as long as the Device lives. That is why it is confined to a single read-only download route, and why no media route accepts it — a URL is logged by this server, by any proxy, and by whatever fetches it, and an account credential must not be in one. A stream token is scoped to one session's bytes, read-only by construction, expiring, and revoked with its session, so the same URL exposure costs one film for one sitting instead of an account. **A client that needs a self-authenticating media URL uses a stream token; it never puts `?token=` on a stream or HLS URL.**
 
-**Bootstrap** ([ADR-0013](./adr/0013-first-admin-claim-token-bootstrap.md)): `GET /server` reports `setupRequired: true` while zero Users exist; the server logs a **claim token** at boot; `POST /setup` with `{claimToken, username, password}` creates the first Admin. The claim token is not needed from loopback, private-LAN or tailnet addresses (unless `OBELO_SETUP_REQUIRE_CLAIM` is set) and is required from any public address ([ADR-0072](./adr/0072-first-admin-setup-is-open-to-the-local-network.md)). Setup does *not* log you in — call `/auth/login` after.
+**Bootstrap** ([ADR-0013](./adr/0013-first-admin-claim-token-bootstrap.md)): `GET /server` reports `setupRequired: true` while zero Users exist; the server logs a **claim token** at boot; `POST /setup` with `{claimToken, username, password}` creates the first Admin. The claim token is not needed from loopback, private-LAN or tailnet addresses (unless `OBELO_SETUP_REQUIRE_CLAIM` is set) and is required from any public address ([ADR-0072](./adr/0072-first-admin-setup-is-open-to-the-local-network.md)). `GET /server` always carries `setupClaimRequired` (boolean, never absent): `true` only while `setupRequired` is `true` **and** this request's origin must present the claim token (a public address, or any address when `OBELO_SETUP_REQUIRE_CLAIM` is set); `false` otherwise, and always `false` once setup is closed. It is computed per request, so a LAN client and a public client can see different values at the same moment. A client shows the claim-token field only when it is `true`; against an older server that omits it, treat absent as `true` while `setupRequired` is `true`. Setup does *not* log you in — call `/auth/login` after.
 
 ### Access control
 
@@ -194,6 +194,7 @@ No `id:`, no `retry:`, no heartbeat. The subscriber's identity (user, admin flag
     "serverLinking": true, "linkedLibraries": true
   },
   "setupRequired": false,
+  "setupClaimRequired": false,
   "linkProtocolVersion": 1,
   "tailnetURL": null
 }
