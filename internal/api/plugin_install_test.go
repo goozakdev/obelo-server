@@ -708,7 +708,10 @@ func TestDisableStopsDeliveryImmediatelyAndEnableResumesIt(t *testing.T) {
 // a run of failures; the Admin fixes what it was pointed at, presses Re-enable, and
 // the error goes and delivery comes back.
 func TestReenableAfterARecordedFailureClearsTheErrorAndResumes(t *testing.T) {
-	// Not parallel: it counts one event per scan, and under load an event can go missing.
+	// Not parallel: it counts one scan.completed per scan. Before b8efca3 a rescan
+	// requested while the previous scan's post-scan work ran was silently dropped, so
+	// an event went missing under load; that race is fixed, but the count is still
+	// exact, so keep the test off the shared parallel pool.
 	receiver := newSinkReceiver(t)
 	srv := testharness.New(t)
 	token := adminToken(t, srv)

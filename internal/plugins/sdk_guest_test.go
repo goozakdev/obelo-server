@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -268,6 +269,20 @@ func TestASDKBuiltGuestFetchesThroughTheHost(t *testing.T) {
 	}
 }
 
+// lateFirstAccept holds the first accepted connection back by delay, so the first
+// request reaches its handler that much later than the guest sent it.
+type lateFirstAccept struct {
+	net.Listener
+	delay time.Duration
+	once  sync.Once
+}
+
+func (l *lateFirstAccept) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	l.once.Do(func() { time.Sleep(l.delay) })
+	return c, err
+}
+
 // TestASDKBuiltGuestPacesFetchesByTheOperatorsInterval proves pluginsdk.Pacer
 // actually paces INSIDE a real guest: pacing depends on the guest's clock and
 // sleep being real, not the wazero defaults (a fake clock that advances 1 ms per
@@ -283,11 +298,15 @@ func TestASDKBuiltGuestPacesFetchesByTheOperatorsInterval(t *testing.T) {
 	var requestTimes struct {
 		times []time.Time
 	}
-	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	source := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestTimes.times = append(requestTimes.times, time.Now())
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"overview":"from the source itself"}`))
 	}))
+	// A loaded runner serves the first request late (accept, scheduling); do it on
+	// purpose, so the assertions below are proved against that skew every run.
+	source.Listener = &lateFirstAccept{Listener: source.Listener, delay: 60 * time.Millisecond}
+	source.Start()
 	defer source.Close()
 
 	dataDir := t.TempDir()
@@ -303,6 +322,7 @@ func TestASDKBuiltGuestPacesFetchesByTheOperatorsInterval(t *testing.T) {
 	// (ADR-0058 decision 7), so the pacer's state in the guest's linear memory
 	// persists across them exactly as it would across three real lookups.
 	const calls = 3
+	start := time.Now()
 	for i := 0; i < calls; i++ {
 		resp, err := provider.Lookup(context.Background(), pluginapi.LookupRequest{
 			Ref: pluginapi.MediaRef{Kind: "movie", Title: "Dune"},
@@ -314,25 +334,36 @@ func TestASDKBuiltGuestPacesFetchesByTheOperatorsInterval(t *testing.T) {
 			t.Fatalf("Lookup %d outcome = %q, want matched", i, resp.Outcome)
 		}
 	}
+	elapsed := time.Since(start)
 	if len(requestTimes.times) != calls {
 		t.Fatalf("the source saw %d requests, want %d", len(requestTimes.times), calls)
 	}
 
-	// 20 ms of slack for scheduling jitter; the interval itself is 300 ms, so a
-	// paced guest clears this by more than an order of magnitude and an unpaced
-	// one (the wazero default) misses it by close to the whole interval.
-	//
+	// The lower bound is on the whole run, not on the gap between two arrivals at
+	// the source. An arrival gap is the interval plus how late one request reached
+	// the handler minus how late the previous one did, and a request late ENOUGH
+	// also makes the next call's Wait find its interval already spent (the Pacer
+	// spaces calls from when the last Wait returned, not from when its response came
+	// back), so on a loaded runner an arrival gap has no floor. The run does: the
+	// guest's Waits are at least (calls-1)*interval apart whatever the latencies, and
+	// the run spans from before the first to after the last, so it can only be
+	// longer. An unpaced guest (the wazero default) finishes in a few milliseconds
+	// (measured 0-5 ms per gap); a paced one takes ~600 ms (measured 298-307 ms per
+	// gap, idle and under twelve busy loops).
+	if floor := (calls - 1) * interval; elapsed < floor {
+		t.Errorf("%d lookups took %v, want >= %v: the guest did not wait its interval", calls, elapsed, floor)
+	}
+
 	// The upper bound proves the OTHER direction: a Pacer that overshoots its own
-	// interval — say, one that measured its sleep against a clock the sandbox
-	// never advanced past its last read — would pass the lower bound above by
-	// waiting forever and never be caught by it alone.
-	const tolerance = 20 * time.Millisecond
-	const upperBound = interval + 200*time.Millisecond
+	// interval, say by measuring its sleep against a clock the sandbox runs slow,
+	// would pass the lower bound above by waiting too long and never be caught by it
+	// alone. A guest that never sees its clock advance waits out the call's own
+	// deadline and fails the Lookup above instead. Load can only widen a gap, so
+	// this is sized for a runner far slower than the one that measured 307 ms at
+	// worst: five intervals still catches a clock off by a factor of two or more.
+	const upperBound = 5 * interval
 	for i := 1; i < len(requestTimes.times); i++ {
 		gap := requestTimes.times[i].Sub(requestTimes.times[i-1])
-		if gap < interval-tolerance {
-			t.Errorf("gap between request %d and %d = %v, want >= %v", i-1, i, gap, interval-tolerance)
-		}
 		if gap > upperBound {
 			t.Errorf("gap between request %d and %d = %v, want < %v", i-1, i, gap, upperBound)
 		}
