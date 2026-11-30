@@ -38,6 +38,12 @@ the header of the `Makefile`.
 
 Unset secrets arrive as empty strings, which the Makefile treats as unset.
 
+These values are not passed with `-ldflags -X` (Go records that string in the binary, so
+`go version -m` would print it). `make go-build` writes them through
+`internal/buildvalues/cmd/genbuildvalues` into gitignored `zz_buildvalues_gen.go` files as
+XOR-masked bytes, builds, and deletes the files whether or not the build succeeded. Only
+`server.Version` is still a `-X` value.
+
 `OBELO_RELEASE_SIGNING_KEY` and `OBELO_RELEASE_PUBLIC_KEY` must be set together. A
 public key without the private key fails the build (the signature guard finds unsigned
 plugins); the private key alone signs plugins but compiles no key in.

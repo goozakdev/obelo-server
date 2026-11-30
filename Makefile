@@ -17,10 +17,13 @@ BIN := bin/obelo
 #   OBELO_BOOTSTRAP_TMDB_KEY / _FANART_KEY  — the plaintext provider keys
 #   OBELO_APP_ENC_KEY                        — the base64 AES-256-GCM rotation key
 #   OBELO_ROTATION_URL                       — the maintainer rotation endpoint
-# The two provider keys are base64-OBFUSCATED here (a speed bump so `strings` on
-# the binary yields no bare key); kAppEncKey and the URL are injected as-is (the URL
-# is not a secret — it's ciphertext-only and public in the binary — but is injected
-# so the maintainer host stays out of the open-source repo, not GitHub-searchable).
+# They are NOT passed with -ldflags -X: Go records the whole -ldflags string in the
+# binary's build info, so `go version -m` would print every one. `go-build` instead
+# runs internal/buildvalues/cmd/genbuildvalues, which writes gitignored
+# zz_buildvalues_gen.go files whose init() rebuilds the values from XOR-masked bytes
+# with a fresh random pad, builds, and deletes the files on success AND failure. The
+# provider keys keep their base64 form; the rest are stored verbatim (the URL is not
+# a secret, but it stays out of the open-source repo and out of `strings`).
 # Note OBELO_ROTATION_URL is the BUILD-time default; the RUNTIME override is the
 # separate OBELO_KEY_ROTATION_URL env var read by config.FromEnv.
 #   OBELO_BOOTSTRAP_ENVELOPE_URL             — RECOMMENDED alternative to the two plaintext keys:
@@ -31,18 +34,18 @@ BIN := bin/obelo
 #                                              payload. Setting it together with either
 #                                              OBELO_BOOTSTRAP_*_KEY fails the build. Unset =
 #                                              no network access at build.
-# `printf %s "" | base64` is empty, so an unset key injects an empty string.
+# An unset value generates nothing, so a plain build is the development build.
 #
 # Bundled plugin signing (ADR-0069, .scratch/plugin-inplace-upgrade issue 02). OFFICIAL
 # builds additionally export, next to the OBELO_BOOTSTRAP_* values:
 #   OBELO_RELEASE_SIGNING_KEY  — the base64 ed25519 PRIVATE key. CI secret ONLY: it is
 #                                read by scripts/sign-bundled-plugins.sh (run by
 #                                `make plugins`) to write <id>.sig.json beside every
-#                                Bundled module, and is never in the tree, a -X flag, the
+#                                Bundled module, and is never in the tree, a build value, the
 #                                binary or an image layer. In docker/Dockerfile it is the
 #                                BuildKit secret `release_sign_key`, mounted only in the
 #                                `sign-plugins` stage.
-#   OBELO_RELEASE_PUBLIC_KEY   — the matching PUBLIC key, injected with -X like kAppEncKey
+#   OBELO_RELEASE_PUBLIC_KEY   — the matching PUBLIC key, embedded like kAppEncKey
 #                                (secret `release_pub_key` in the Dockerfile). Its presence
 #                                makes this a RELEASE build: boot refuses any Bundled
 #                                module that does not verify under it, and
@@ -141,15 +144,9 @@ AMD64_PROOF_TEST ?= TestAGuestDeliversASignedDocument
 AMD64_MOD_CACHE   ?= obelo-go-mod-amd64
 AMD64_BUILD_CACHE ?= obelo-go-build-amd64
 
-CONFIG_PKG := github.com/goozakdev/obelo-server/internal/config
-BUNDLED_PKG := github.com/goozakdev/obelo-server/internal/bundled
-BOOTSTRAP_TMDB_OBF   := $(shell printf %s "$(OBELO_BOOTSTRAP_TMDB_KEY)" | base64 | tr -d '\n')
-BOOTSTRAP_FANART_OBF := $(shell printf %s "$(OBELO_BOOTSTRAP_FANART_KEY)" | base64 | tr -d '\n')
-LDFLAGS := -X $(CONFIG_PKG).bootstrapTMDBKey=$(BOOTSTRAP_TMDB_OBF) \
-           -X $(CONFIG_PKG).bootstrapFanartKey=$(BOOTSTRAP_FANART_OBF) \
-           -X $(CONFIG_PKG).kAppEncKey=$(OBELO_APP_ENC_KEY) \
-           -X $(CONFIG_PKG).DefaultKeyRotationURL=$(OBELO_ROTATION_URL) \
-           -X $(BUNDLED_PKG).releasePublicKey=$(OBELO_RELEASE_PUBLIC_KEY)
+# The six build values (kAppEncKey, the envelope, the provider keys, the rotation URL
+# and the release public key) are NOT linker flags; see go-build. Only the version is.
+LDFLAGS :=
 
 # Release version stamp (docs/releasing.md). Empty = the default in
 # internal/server/server.go, exactly as before. GOBUILD_ENV is prefixed to the final
@@ -211,8 +208,9 @@ web:
 	cd $(WEB_DIR) && npm install && npm run build
 
 ## go-build: compile the binary (assumes the bundle is already built into $(EMBED_DIR)).
-## Injects the default metadata credentials (ADR-0032) via -ldflags -X — empty
-## unless the OBELO_BOOTSTRAP_* / OBELO_APP_ENC_KEY env vars are set (CI).
+## Embeds the default metadata credentials (ADR-0032) through generated files that
+## exist only for the length of the build — empty unless the OBELO_BOOTSTRAP_* /
+## OBELO_APP_ENC_KEY env vars are set (CI). See internal/buildvalues.
 ##
 ## NO BUILD TAGS by default (ADR-0043): this is the development build, and it links
 ## no `tailscale.com`. Use `make build-release` (or TAGS=tailscale) for the shipped
@@ -223,12 +221,14 @@ go-build:
 	@# Envelope fetch (opt-in). Deliberately a recipe, not $$(shell): `set -e` makes a
 	@# failed fetch abort the build instead of embedding an empty payload.
 	@set -e; ENVELOPE=""; \
+	trap 'go run ./internal/buildvalues/cmd/genbuildvalues -clean' EXIT; \
 	if [ -n "$$OBELO_BOOTSTRAP_ENVELOPE_URL" ]; then \
 	  if [ -n "$$OBELO_BOOTSTRAP_TMDB_KEY$$OBELO_BOOTSTRAP_FANART_KEY" ]; then \
 	    echo "ERROR: OBELO_BOOTSTRAP_ENVELOPE_URL cannot be combined with OBELO_BOOTSTRAP_TMDB_KEY/_FANART_KEY" >&2; exit 1; fi; \
 	  ENVELOPE=$$(go run ./internal/rotation/cmd/fetchpayload); \
 	fi; \
-	$(GOBUILD_ENV) go build $(GOTAGS) -ldflags "$(LDFLAGS) -X $(CONFIG_PKG).bootstrapEnvelope=$$ENVELOPE" -o $(BIN) ./cmd/obelo
+	OBELO_BOOTSTRAP_ENVELOPE="$$ENVELOPE" go run ./internal/buildvalues/cmd/genbuildvalues; \
+	$(GOBUILD_ENV) go build $(GOTAGS) $(if $(strip $(LDFLAGS)),-ldflags "$(LDFLAGS)",) -o $(BIN) ./cmd/obelo
 
 ## build-release: the artifact that ships — the Bundled plugin modules, the SPA
 ## bundle, and the Go binary WITH the `tailscale` tag (ADR-0043), matching what
@@ -645,6 +645,10 @@ check-credentials-free:
 	@if grep -nE '(bootstrapTMDBKey|bootstrapFanartKey|kAppEncKey|bootstrapEnvelope)[[:space:]]+string[[:space:]]*=[[:space:]]*"[^"]' internal/config/bootstrap.go; then \
 	  echo "ERROR: a bundled-credential var has a non-empty literal in source (ADR-0032)"; exit 1; \
 	else echo "ok: bundled-credential vars are empty in source"; fi
+	@gen=$$( (git ls-files '*zz_buildvalues_gen.go'; find internal -name zz_buildvalues_gen.go) 2>/dev/null | sort -u); \
+	if [ -n "$$gen" ]; then \
+	  echo "$$gen"; echo "ERROR: a generated build-values file is tracked or present in the tree (internal/buildvalues)"; exit 1; \
+	else echo "ok: no generated build-values file in the tree"; fi
 
 ## check-web: run the web component suite (vitest, ~775 tests) as part of the gate.
 ##

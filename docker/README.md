@@ -211,8 +211,8 @@ export OBELO_RELEASE_PUBLIC_KEY=<the matching base64 PUBLIC key>
 
 - `release_sign_key` is mounted in the `sign-plugins` stage only. It writes
   `modules/<id>.sig.json` beside each Bundled module (publisher `Obelo`). The private
-  key is never in the tree, a `-X` flag, the binary or a layer.
-- `release_pub_key` is compiled into the binary (`-X ...internal/bundled.releasePublicKey`)
+  key is never in the tree, a build value, the binary or a layer.
+- `release_pub_key` is compiled into the binary (a generated, masked `internal/bundled` file)
   and **is what makes the build a release build**: boot installs a Bundled module only if
   it verifies under that key, and records the key as the signer.
 - **The guard.** `go run ./internal/bundled/cmd/checksigned` (also

@@ -24,8 +24,8 @@ It is **symmetric**: the same value both encrypts (maintainer side, `keytool`) a
 decrypts (server side, in every official binary). So store the one value in **two**
 places, and they must match exactly:
 
-- **CI secret** `OBELO_APP_ENC_KEY` — injected into official binaries via
-  `-ldflags -X` (Make/Docker); verbatim, since it is already base64. For Docker it
+- **CI secret** `OBELO_APP_ENC_KEY` — embedded in official binaries via
+  the generated build-values file (Make/Docker, `internal/buildvalues`); verbatim, since it is already base64. For Docker it
   is passed as a **BuildKit secret** (`--secret id=app_enc_key,env=OBELO_APP_ENC_KEY`),
   never `--build-arg` — see [`docker/README.md`](../../docker/README.md#official-builds-maintainer-only).
 - **Your own vault** (password manager) — you pass it as `OBELO_APP_ENC_KEY` when
@@ -93,7 +93,7 @@ crash, never a retry storm (`internal/rotation`, issue 03).
 The three steps above rotate a **provider key** — release-free, because the provider
 keys live only in the encrypted payload the Worker serves.
 
-`kAppEncKey` itself is different: it's baked into the binary via `-ldflags -X`
+`kAppEncKey` itself is different: it's baked into the binary via the generated build-values file
 (`internal/config/bootstrap.go`). If **it** is compromised, you must:
 
 1. Generate a new `kAppEncKey` (same command as one-time setup above), update the CI

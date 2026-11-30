@@ -8,7 +8,7 @@ import (
 
 // Build-time default metadata credentials (ADR-0032). These package vars
 // are EMPTY string literals in source and are populated ONLY by official/Docker
-// builds via `-ldflags -X`, sourced from CI secrets — the plaintext keys never
+// builds via a generated, gitignored init file (internal/buildvalues), sourced from CI secrets — the plaintext keys never
 // enter the open-source repo. A build-from-source binary therefore ships no
 // default keys: credential resolution falls through to operator BYOK, and absent
 // that to sparse metadata (ADR-0001's blessed degrade path).
@@ -39,12 +39,12 @@ var (
 // poll for a replacement default-key payload (ADR-0032, layer 2). Unlike the
 // credential vars above it is NOT a secret — it is present in every official binary
 // and its response is ciphertext-only, so a scraper that finds it gets nothing
-// useful. It is nonetheless EMPTY in source and injected via `-ldflags -X` alongside
+// useful. It is nonetheless EMPTY in source and injected by internal/buildvalues alongside
 // the credentials, so the maintainer host is not committed to the open-source repo
 // (no GitHub code-search links the endpoint to maintainer infra). A build-from-source
 // binary therefore has no rotation URL and never polls — already true, since it also
-// has no kAppEncKey to decrypt a payload with. Injected verbatim (not obfuscated: it
-// is public in the binary by design). Overridable at runtime via
+// has no kAppEncKey to decrypt a payload with. Masked like the others, though it
+// is public by design. Overridable at runtime via
 // OBELO_KEY_ROTATION_URL so tests point it at a stub.
 var DefaultKeyRotationURL string
 
@@ -99,7 +99,7 @@ func envelopeKeys() rotation.Keys {
 // AppEncKey returns the build-injected base64 AES-256-GCM key used to decrypt the
 // rotation endpoint's payload (ADR-0032), or "" when none was injected. The
 // rotation client (issue 03) base64-decodes it to the raw 32-byte key; it is
-// declared and injected here so the whole `-ldflags -X` surface exists in one
+// declared and injected here so every build-injected value exists in one
 // place from the start.
 func AppEncKey() string { return kAppEncKey }
 

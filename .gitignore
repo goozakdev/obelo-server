@@ -77,3 +77,6 @@ envelope.json
 !.dev.vars.example
 .env*
 !.env.example
+
+# Generated build values (internal/buildvalues): exist only during a go build.
+zz_buildvalues_gen.go

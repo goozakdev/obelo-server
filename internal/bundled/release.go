@@ -19,7 +19,7 @@ import (
 // Official builds sign every Bundled plugin with a private key that exists only in
 // the release pipeline (OBELO_RELEASE_SIGNING_KEY, a CI secret; see the Makefile and
 // docker/Dockerfile) and compile the matching PUBLIC key in below, the way
-// kAppEncKey is injected: empty in source, set with -ldflags -X. The private key is
+// kAppEncKey is injected: empty in source, set at build time by internal/buildvalues. The private key is
 // never in the tree, the binary or an image layer.
 //
 // EMPTY MEANS A DEV BUILD. Nothing is verified, the Bundled plugins install unsigned

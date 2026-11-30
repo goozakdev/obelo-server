@@ -581,7 +581,7 @@ const DefaultEnrichInterval = 6 * time.Hour
 const DefaultArtworkCandidateCacheTTL = 2 * time.Minute
 
 // DefaultKeyRotationURL is a BUILD-INJECTED var, empty in source, declared in
-// bootstrap.go alongside the other `-ldflags -X` values so the maintainer host is
+// bootstrap.go alongside the other build-injected values (internal/buildvalues) so the maintainer host is
 // not committed to the public repo. A build-from-source binary therefore has no
 // default rotation URL and never polls. Overridable at runtime via
 // OBELO_KEY_ROTATION_URL (tests point it at a stub).

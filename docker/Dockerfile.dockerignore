@@ -36,3 +36,7 @@ node_modules/
 /.scratch/
 /.claude/
 /test-results/
+
+# Generated build values (internal/buildvalues): never part of a build context.
+zz_buildvalues_gen.go
+**/zz_buildvalues_gen.go

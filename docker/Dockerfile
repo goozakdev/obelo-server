@@ -223,12 +223,16 @@ ARG OBELO_BOOTSTRAP_ENVELOPE_URL=""
 ARG CACHE_EPOCH=""
 
 # Static amd64 binary. -trimpath + -ldflags "-s -w" shrink it; no CGO needed. The
-# -X flags inject the resolved default credentials (empty unless the secrets are set).
-# The two provider keys are base64-obfuscated (so `strings` on the binary yields no
-# bare key); kAppEncKey and the rotation URL are injected verbatim.
+# resolved default credentials (empty unless the secrets are set) are NOT passed with
+# -X: Go records the whole -ldflags string in the binary's build info, so `go version -m`
+# would print them. internal/buildvalues/cmd/genbuildvalues (the same generator the
+# Makefile runs) writes gitignored zz_buildvalues_gen.go files that rebuild each value
+# at start-up from XOR-masked bytes and a random pad, and the trap below deletes them
+# before this RUN ends, so they are in no layer. The provider keys keep their base64
+# form; kAppEncKey and the rotation URL are stored verbatim.
 #
-# The obfuscation is a SPEED BUMP, not secrecy: anyone holding the image can base64-
-# decode these back out. That is ADR-0032's accepted tradeoff and the reason the key-
+# The masking is a SPEED BUMP, not secrecy: anyone running the image can read these
+# back out of memory. That is ADR-0032's accepted tradeoff and the reason the key-
 # rotation Worker exists at all. Nothing in this file changes that — the secret mounts
 # above protect the BUILD HOST and the build cache, not the shipped artifact.
 #
@@ -244,8 +248,8 @@ ARG CACHE_EPOCH=""
 # them, the approach is wrong — not this Dockerfile.
 #
 # THE OBELO RELEASE PUBLIC KEY (secret `release_pub_key`, ADR-0069) is injected the same
-# way. It is not confidential, but a mount keeps it out of ARG/ENV and `docker history`
-# like its neighbours. When present this is a RELEASE build, and the guard below fails the
+# way (generated, not -X). It is not confidential, but a mount keeps it out of ARG/ENV
+# and `docker history` like its neighbours. When present this is a RELEASE build, and the guard below fails the
 # build unless every embedded Bundled module verifies under it.
 RUN --mount=type=secret,id=tmdb_key \
     --mount=type=secret,id=fanart_key \
@@ -254,27 +258,24 @@ RUN --mount=type=secret,id=tmdb_key \
     set -eu; \
     : "cache-epoch ${CACHE_EPOCH}"; \
     read_secret() { if [ -f "$1" ]; then cat "$1"; fi; }; \
-    CONFIG_PKG=github.com/goozakdev/obelo-server/internal/config; \
-    TMDB_OBF=$(read_secret /run/secrets/tmdb_key | base64 | tr -d '\n'); \
-    FANART_OBF=$(read_secret /run/secrets/fanart_key | base64 | tr -d '\n'); \
+    TMDB_KEY=$(read_secret /run/secrets/tmdb_key); \
+    FANART_KEY=$(read_secret /run/secrets/fanart_key); \
     APP_ENC_KEY=$(read_secret /run/secrets/app_enc_key); \
     RELEASE_PUB=$(read_secret /run/secrets/release_pub_key); \
-    BUNDLED_PKG=github.com/goozakdev/obelo-server/internal/bundled; \
     ENVELOPE=""; \
+    trap 'go run ./internal/buildvalues/cmd/genbuildvalues -clean' EXIT; \
     if [ -n "${OBELO_BOOTSTRAP_ENVELOPE_URL}" ]; then \
-      if [ -n "${TMDB_OBF}${FANART_OBF}" ]; then \
+      if [ -n "${TMDB_KEY}${FANART_KEY}" ]; then \
         echo "ERROR: OBELO_BOOTSTRAP_ENVELOPE_URL cannot be combined with the tmdb_key/fanart_key secrets" >&2; exit 1; fi; \
       ENVELOPE=$(OBELO_BOOTSTRAP_ENVELOPE_URL="${OBELO_BOOTSTRAP_ENVELOPE_URL}" OBELO_APP_ENC_KEY="${APP_ENC_KEY}" go run ./internal/rotation/cmd/fetchpayload); \
     fi; \
     OBELO_RELEASE_PUBLIC_KEY="${RELEASE_PUB}" go run ./internal/bundled/cmd/checksigned; \
+    OBELO_BOOTSTRAP_TMDB_KEY="${TMDB_KEY}" OBELO_BOOTSTRAP_FANART_KEY="${FANART_KEY}" \
+    OBELO_APP_ENC_KEY="${APP_ENC_KEY}" OBELO_BOOTSTRAP_ENVELOPE="${ENVELOPE}" \
+    OBELO_ROTATION_URL="${OBELO_ROTATION_URL}" OBELO_RELEASE_PUBLIC_KEY="${RELEASE_PUB}" \
+    go run ./internal/buildvalues/cmd/genbuildvalues; \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -tags tailscale -ldflags="-s -w \
-      -X ${CONFIG_PKG}.bootstrapTMDBKey=${TMDB_OBF} \
-      -X ${CONFIG_PKG}.bootstrapFanartKey=${FANART_OBF} \
-      -X ${CONFIG_PKG}.bootstrapEnvelope=${ENVELOPE} \
-      -X ${CONFIG_PKG}.kAppEncKey=${APP_ENC_KEY} \
-      -X ${CONFIG_PKG}.DefaultKeyRotationURL=${OBELO_ROTATION_URL} \
-      -X ${BUNDLED_PKG}.releasePublicKey=${RELEASE_PUB}" \
+    go build -trimpath -tags tailscale -ldflags="-s -w" \
       -o /out/obelo ./cmd/obelo
 
 # ---------------------------------------------------------------------------
