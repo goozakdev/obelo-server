@@ -120,6 +120,15 @@ func (f *fakeStore) forget(path string) {
 	delete(f.failures, path)
 }
 
+// unhear is forget plus the File's heard mark: a Season of such Files is fresh
+// again, so a post-scan run listens to it.
+func (f *fakeStore) unhear(path string) {
+	f.forget(path)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.heard, path)
+}
+
 // gatedAnalyzer announces each call on calls and returns only when released.
 type gatedAnalyzer struct {
 	calls    chan string
@@ -499,12 +508,12 @@ func TestDetectionSavesNothingForAFileWhosePartnersAllFailed(t *testing.T) {
 func TestDetectionGivesUpOnAFileThatKeepsFailing(t *testing.T) {
 	s1 := season("s1", "/e1", "/e2", "/e3")
 	st := &fakeStore{
-		libraries: map[string][]store.DetectionSeason{"lib": {s1}},
-		seasons: map[string][]store.DetectionSeason{
-			"show": {s1},
+		libraries: map[string][]store.DetectionSeason{
+			"lib":  {s1},
 			"sync": {season("x", "/sync/1", "/sync/2")},
 		},
-		enabled: map[string]bool{"lib": true},
+		seasons: map[string][]store.DetectionSeason{"show": {s1}},
+		enabled: map[string]bool{"lib": true, "sync": true},
 	}
 	an := &failingAnalyzer{calls: make(chan string, 1000), fail: func(path string) error {
 		if path == "/e2" {
@@ -513,14 +522,16 @@ func TestDetectionGivesUpOnAFileThatKeepsFailing(t *testing.T) {
 		return nil
 	}}
 	d := startDetector(t, st, an, nil)
-	// settle waits for everything queued so far: the one worker runs in order.
+	// settle waits for everything queued so far: the one worker runs the queue in
+	// order, and AfterScan appends. It must not be DetectShow, which jumps the
+	// queue — the sentinel could then run before a job queued just before it that
+	// the worker had not picked up yet, and settle would return too early (a CI
+	// flake on a loaded runner).
 	settle := func() {
 		t.Helper()
-		st.forget("/sync/1")
-		st.forget("/sync/2")
-		if err := d.DetectShow("sync"); err != nil {
-			t.Fatal(err)
-		}
+		st.unhear("/sync/1")
+		st.unhear("/sync/2")
+		d.AfterScan("sync")
 		waitSaved(t, st, "/sync/1", "/sync/2")
 	}
 	listened := func(path string) bool {
