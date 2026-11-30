@@ -339,6 +339,10 @@ describe("NowPlayingBar — playback (relocated player core)", () => {
     fireEvent.click(screen.getByTestId("player-busy-retry"));
     await screen.findByTestId("player-video");
     expect(startPlayback).toHaveBeenCalledTimes(3);
+    // The <video> mounts before the passive effect that attaches hls.js has run. Ending
+    // the test here lets afterEach's restoreAllMocks wipe attachHls first, so the
+    // effect then calls it as undefined and throws on `.then`.
+    await waitFor(() => expect(attachHls).toHaveBeenCalledTimes(1));
   });
 
   it("reports progress on play/pause/seek and a final position on ended", async () => {

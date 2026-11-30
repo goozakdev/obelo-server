@@ -222,7 +222,9 @@ describe("MediaSessionBridge", () => {
       entryFromTitle(trackSummary("t1", "Song One")),
       entryFromTitle(trackSummary("t2", "Song Two")),
     ]);
-    await waitFor(() => expect(session.metadata?.title).toBe("Song One"));
+    // The title shows from the bare entry before the detail lands, but the Library
+    // signal is only heard once the detail has named the Library (artist is its mark).
+    await waitFor(() => expect(session.metadata?.artist).toBe("The Band"));
 
     t1Version = "v2"; // re-picked while A plays; the live signal refreshes it
     await burstThenQuiet("lib1", 1);
