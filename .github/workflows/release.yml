@@ -27,8 +27,10 @@ jobs:
     env:
       # rcodesign 0.29.0, x86_64 Linux musl build, from
       # github.com/indygreg/apple-platform-rs releases. Pinned by sha256.
-      RCODESIGN_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
-      RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+      # NEVER name a variable RCODESIGN_*: rcodesign reads every such env var as a
+      # config key and refuses unknown ones (RCODESIGN_SHA256 broke v0.99.2).
+      CODESIGN_TOOL_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+      CODESIGN_TOOL_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
       OBELO_APPLE_P12_BASE64: ${{ secrets.OBELO_APPLE_P12_BASE64 }}
       OBELO_APPLE_P12_PASSWORD: ${{ secrets.OBELO_APPLE_P12_PASSWORD }}
       OBELO_APPLE_API_KEY_P8_BASE64: ${{ secrets.OBELO_APPLE_API_KEY_P8_BASE64 }}
@@ -70,8 +72,8 @@ jobs:
       # are set and this is missing.
       - name: rcodesign
         run: |
-          curl -fsSL -o rcodesign.tar.gz "$RCODESIGN_URL"
-          echo "$RCODESIGN_SHA256  rcodesign.tar.gz" | sha256sum -c -
+          curl -fsSL -o rcodesign.tar.gz "$CODESIGN_TOOL_URL"
+          echo "$CODESIGN_TOOL_SHA256  rcodesign.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/rcodesign"
           tar -xzf rcodesign.tar.gz -C "$HOME/rcodesign"
           bin=$(find "$HOME/rcodesign" -name rcodesign -type f | head -n 1)
