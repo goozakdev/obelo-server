@@ -195,7 +195,7 @@ PLUGIN_BUILD_DIR := bin/plugins
 
 GOPKGS := ./... ./pluginapi/... ./pluginsdk/... $(PLUGIN_PKGS)
 
-.PHONY: all build build-release web go-build go-build-release plugins check-bundled-signatures keytool pluginsign run test test-go test-go-tailscale test-go-amd64 test-go-amd64-tailscale amd64-pkgs test-markerdetect-docker test-quick test-web test-e2e check check-amd64 check-release check-fmt vet vet-tailscale check-placeholder check-bundle check-no-bundled-modules-tracked check-credentials-free check-web fmt clean
+.PHONY: all build build-release web go-build go-build-release plugins check-bundled-signatures keytool pluginsign run test test-go test-go-tailscale test-go-amd64 test-go-amd64-tailscale amd64-pkgs amd64-timeout test-markerdetect-docker test-quick test-web test-e2e check check-amd64 check-release check-fmt vet vet-tailscale check-placeholder check-bundle check-no-bundled-modules-tracked check-credentials-free check-web fmt clean
 
 all: build
 
@@ -399,6 +399,13 @@ test-go-amd64-tailscale:
 ## rather than copied, so the workflow cannot drift from the target.
 amd64-pkgs:
 	@echo '$(AMD64_PKGS)'
+
+## amd64-timeout: print AMD64_TIMEOUT and nothing else, for the same caller and the
+## same reason as amd64-pkgs. Without it the workflow's `go test` runs under Go's
+## ten-minute default, which internal/api hit (600 s) on 2026-09-20 and 2026-09-28
+## and still takes 275-425 s there.
+amd64-timeout:
+	@echo '$(AMD64_TIMEOUT)'
 
 ## test-markerdetect-docker: the marker detection tests against the ffmpeg the Docker
 ## image ships, not the host's. Detection prints what ffmpeg decodes, and two ffmpeg
