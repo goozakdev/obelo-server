@@ -41,8 +41,10 @@ import (
 	"github.com/goozakdev/obelo-server/internal/server"
 )
 
-// Default identifies Obelo itself to every host it calls.
-const Default = "obelo/" + server.Version + " ( https://www.obelo.tv; metadata@obelo.tv )"
+// Default identifies Obelo itself to every host it calls. A var, initialised from
+// server.Version after the linker has applied -X, so a stamped build reports its
+// own version.
+var Default = "obelo/" + server.Version + " ( https://www.obelo.tv; metadata@obelo.tv )"
 
 // ForPlugin is Default with a Plugin's id and version appended as a comment:
 //

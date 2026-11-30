@@ -6,9 +6,11 @@
 // version negotiation without touching routing code.
 package server
 
-// Version is the server build version. A real build would stamp this via
-// -ldflags; for the skeleton a constant is sufficient.
-const Version = "0.1.0"
+// Version is the server build version. Release builds stamp it with
+// -ldflags -X github.com/goozakdev/obelo-server/internal/server.Version=<v>
+// (make VERSION=<v>); an unstamped build keeps this default. It is a var, not a
+// const, because -X cannot set a constant.
+var Version = "0.1.0"
 
 // SupportedAPIVersions lists the API major versions this server can serve.
 // The contract versions via URL path (/api/v1); clients branch on this list

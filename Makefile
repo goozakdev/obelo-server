@@ -151,6 +151,19 @@ LDFLAGS := -X $(CONFIG_PKG).bootstrapTMDBKey=$(BOOTSTRAP_TMDB_OBF) \
            -X $(CONFIG_PKG).DefaultKeyRotationURL=$(OBELO_ROTATION_URL) \
            -X $(BUNDLED_PKG).releasePublicKey=$(OBELO_RELEASE_PUBLIC_KEY)
 
+# Release version stamp (docs/releasing.md). Empty = the default in
+# internal/server/server.go, exactly as before. GOBUILD_ENV is prefixed to the final
+# `go build` only (never to the `go run` helpers, which must run on the host), so
+# scripts/package-release.sh can cross-compile.
+SERVER_PKG := github.com/goozakdev/obelo-server/internal/server
+# Only a command-line `make VERSION=x` stamps: an exported VERSION in the caller's
+# environment (common in shells and CI) must not leak into a dev build.
+ifneq ($(origin VERSION),command line)
+VERSION :=
+endif
+LDFLAGS += $(if $(VERSION),-X $(SERVER_PKG).Version=$(VERSION),)
+GOBUILD_ENV ?=
+
 # GOPKGS is what `go test` and `go vet` walk, and it is three patterns rather than
 # one because this repository is three Go modules joined by go.work (ADR-0059
 # decision 9): the server, `pluginapi` and `pluginsdk`.
@@ -215,7 +228,7 @@ go-build:
 	    echo "ERROR: OBELO_BOOTSTRAP_ENVELOPE_URL cannot be combined with OBELO_BOOTSTRAP_TMDB_KEY/_FANART_KEY" >&2; exit 1; fi; \
 	  ENVELOPE=$$(go run ./internal/rotation/cmd/fetchpayload); \
 	fi; \
-	go build $(GOTAGS) -ldflags "$(LDFLAGS) -X $(CONFIG_PKG).bootstrapEnvelope=$$ENVELOPE" -o $(BIN) ./cmd/obelo
+	$(GOBUILD_ENV) go build $(GOTAGS) -ldflags "$(LDFLAGS) -X $(CONFIG_PKG).bootstrapEnvelope=$$ENVELOPE" -o $(BIN) ./cmd/obelo
 
 ## build-release: the artifact that ships — the Bundled plugin modules, the SPA
 ## bundle, and the Go binary WITH the `tailscale` tag (ADR-0043), matching what
