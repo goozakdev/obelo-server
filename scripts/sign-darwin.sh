@@ -85,5 +85,10 @@ fi
 # The App Store Connect key as the unified JSON rcodesign reads.
 "$rcodesign" encode-app-store-connect-api-key \
   -o "$tmp/api-key.json" "$OBELO_APPLE_API_ISSUER_ID" "$OBELO_APPLE_API_KEY_ID" "$tmp/key.p8"
-"$rcodesign" notary-submit --api-key-file "$tmp/api-key.json" --wait "$bin"
+# Apple's notary service takes a .zip, .dmg or .pkg, never a bare Mach-O (rcodesign
+# says "do not know how to notarize" one). The zip only carries the binary to
+# Apple: nothing is stapled, so the signed binary itself is what ships.
+command -v zip >/dev/null 2>&1 || { echo "ERROR: zip is needed to submit for notarization" >&2; exit 1; }
+( cd "$(dirname "$bin")" && zip -q "$tmp/notarize.zip" "$(basename "$bin")" )
+"$rcodesign" notary-submit --api-key-file "$tmp/api-key.json" --wait "$tmp/notarize.zip"
 echo "ok: signed and notarized $bin"
