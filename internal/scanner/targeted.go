@@ -49,16 +49,25 @@ func (s *Service) TargetedScan(ctx context.Context, libraryID string, scope Targ
 	if !s.beginScan(libraryID) {
 		return TargetedResult{}, ErrScanInProgress
 	}
-	defer s.endScan(libraryID)
 	if err := s.store.MarkScanRunningScope(libraryID, scope.Label); err != nil {
+		s.endScan(libraryID)
 		return TargetedResult{}, err
 	}
+	settled := false
+	defer func() {
+		if !settled { // a panic in the walk: don't leak the slot
+			s.endScan(libraryID)
+		}
+	}()
 	res, scanErr := s.scanScope(ctx, lib, scope, nil)
+	settled = true
 	if scanErr != nil {
-		_ = s.store.MarkScanError(lib.ID, scanErr.Error())
+		_ = s.settleScan(lib.ID, func() error { return s.store.MarkScanError(lib.ID, scanErr.Error()) })
 		return TargetedResult{}, scanErr
 	}
-	if err := s.store.MarkScanFinished(lib.ID, res.TitlesFound, res.FilesFound); err != nil {
+	if err := s.settleScan(lib.ID, func() error {
+		return s.store.MarkScanFinished(lib.ID, res.TitlesFound, res.FilesFound)
+	}); err != nil {
 		return TargetedResult{}, err
 	}
 	return res, nil
@@ -85,7 +94,6 @@ func (s *Service) StartTargetedScan(ctx context.Context, libraryID string, scope
 		return err
 	}
 	go func() {
-		defer s.endScan(libraryID)
 		scanErr := s.runTargetedScan(ctx, lib, scope, onProgress)
 		if done != nil {
 			done(scanErr)
@@ -95,14 +103,24 @@ func (s *Service) StartTargetedScan(ctx context.Context, libraryID string, scope
 }
 
 // runTargetedScan walks the scope and records the outcome, assuming running is
-// already marked. Mirrors runScan; the terminal Complete event carries the delta.
+// already marked and the slot claimed; releases the slot with the terminal status
+// write (settleScan). Mirrors runScan; the terminal Complete event carries the delta.
 func (s *Service) runTargetedScan(ctx context.Context, lib store.Library, scope TargetedScope, onProgress func(Progress)) error {
+	settled := false
+	defer func() {
+		if !settled { // a panic in the walk: don't leak the slot
+			s.endScan(lib.ID)
+		}
+	}()
 	res, scanErr := s.scanScope(ctx, lib, scope, onProgress)
+	settled = true
 	if scanErr != nil {
-		_ = s.store.MarkScanError(lib.ID, scanErr.Error())
+		_ = s.settleScan(lib.ID, func() error { return s.store.MarkScanError(lib.ID, scanErr.Error()) })
 		return scanErr
 	}
-	if err := s.store.MarkScanFinished(lib.ID, res.TitlesFound, res.FilesFound); err != nil {
+	if err := s.settleScan(lib.ID, func() error {
+		return s.store.MarkScanFinished(lib.ID, res.TitlesFound, res.FilesFound)
+	}); err != nil {
 		return err
 	}
 	if onProgress != nil {

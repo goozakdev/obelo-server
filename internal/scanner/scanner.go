@@ -188,6 +188,18 @@ func (s *Service) endScan(libraryID string) {
 	s.mu.Unlock()
 }
 
+// settleScan writes a scan's terminal status AND releases its in-flight slot as one
+// step under s.mu, so beginScan can never observe "status says finished, slot still
+// held" — a request arriving once the status reads non-running always finds the
+// slot free, and a new scan's running mark can only land after this terminal write
+// (never be overwritten by it). Post-scan work (done) runs after, off the lock.
+func (s *Service) settleScan(libraryID string, write func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer delete(s.running, libraryID)
+	return write()
+}
+
 // LockLibrary / UnlockLibrary expose that same in-flight slot to the OTHER writer
 // of catalog rows: the Placement Apply (catalog/placement.go, ADR-0044), which
 // rearranges a Show's Titles directly rather than through a scan.
@@ -373,8 +385,8 @@ func (s *Service) ScanModeProgress(ctx context.Context, libraryID string, mode M
 	if !s.beginScan(libraryID) {
 		return Result{}, ErrScanInProgress
 	}
-	defer s.endScan(libraryID)
 	if err := s.store.MarkScanRunning(libraryID); err != nil {
+		s.endScan(libraryID)
 		return Result{}, err
 	}
 	return s.runScan(ctx, lib, mode, onProgress)
@@ -407,7 +419,6 @@ func (s *Service) StartScan(ctx context.Context, libraryID string, mode Mode, on
 		return err
 	}
 	go func() {
-		defer s.endScan(libraryID)
 		_, scanErr := s.runScan(ctx, lib, mode, onProgress)
 		if done != nil {
 			done(scanErr)
@@ -417,15 +428,25 @@ func (s *Service) StartScan(ctx context.Context, libraryID string, mode Mode, on
 }
 
 // runScan walks the Library and records the outcome, assuming the running state
-// is already marked. Shared by the synchronous ScanModeProgress and the
-// background StartScan.
+// is already marked and the in-flight slot claimed. It releases the slot together
+// with the terminal status write (settleScan), on every path. Shared by the
+// synchronous ScanModeProgress and the background StartScan.
 func (s *Service) runScan(ctx context.Context, lib store.Library, mode Mode, onProgress func(Progress)) (Result, error) {
+	settled := false
+	defer func() {
+		if !settled { // a panic in the walk: don't leak the slot
+			s.endScan(lib.ID)
+		}
+	}()
 	res, scanErr := s.scanRoots(ctx, lib, mode, onProgress)
+	settled = true
 	if scanErr != nil {
-		_ = s.store.MarkScanError(lib.ID, scanErr.Error())
+		_ = s.settleScan(lib.ID, func() error { return s.store.MarkScanError(lib.ID, scanErr.Error()) })
 		return Result{}, scanErr
 	}
-	if err := s.store.MarkScanFinished(lib.ID, res.TitlesFound, res.FilesFound); err != nil {
+	if err := s.settleScan(lib.ID, func() error {
+		return s.store.MarkScanFinished(lib.ID, res.TitlesFound, res.FilesFound)
+	}); err != nil {
 		return Result{}, err
 	}
 	// Terminal progress: the authoritative final counts (same as MarkScanFinished),
