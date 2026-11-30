@@ -482,8 +482,20 @@ func TestSeekPreviewsRelayedFromTheSharer(t *testing.T) {
 	if f.rec.countPath("/api/v1/sessions/") == 0 {
 		t.Error("no sheet request reached the sharer")
 	}
-	// Out of range and malformed names are refused HERE, never forwarded.
-	before := len(f.rec.snapshot())
+	// Out of range and malformed names are refused HERE, never forwarded. Only sheet
+	// requests are counted: the Link's syncer talks to the sharer in the background
+	// (its /events stream, a sweep debounced after the seeding above), and on a
+	// loaded CI runner one of those landed inside this window and failed the test.
+	sheetCalls := func() []string {
+		var out []string
+		for _, c := range f.rec.snapshot() {
+			if strings.Contains(c.Path, "/seekPreviews/") {
+				out = append(out, c.Path)
+			}
+		}
+		return out
+	}
+	before := len(sheetCalls())
 	base := streamDo(t, f.home, http.MethodGet, "/api/v1/stream/not-a-token/stream", "", nil)
 	for _, name := range []string{"x.jpg", "01.jpg", "0", "-1.jpg", "+0.jpg", "-0.jpg"} {
 		r := streamDo(t, f.home, http.MethodGet, prefix+name, "", nil)
@@ -491,8 +503,8 @@ func TestSeekPreviewsRelayedFromTheSharer(t *testing.T) {
 			t.Errorf("%s: %d %s", name, r.status, r.body)
 		}
 	}
-	if len(f.rec.snapshot()) != before {
-		t.Error("a malformed sheet name was forwarded to the sharer")
+	if after := sheetCalls(); len(after) != before {
+		t.Errorf("a malformed sheet name was forwarded to the sharer: %v", after[before:])
 	}
 	// The sharer's own 404 (no such sheet) passes through as a 404.
 	if r := streamDo(t, f.home, http.MethodGet, prefix+"2.jpg", "", nil); r.status != http.StatusNotFound {
