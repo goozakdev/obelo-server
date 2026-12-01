@@ -17,6 +17,11 @@ name: check
 env:
   FFMPEG_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-n9.0.2/ffmpeg-n9.0.2-27-g7e93014c5b-linux64-gpl-9.0.tar.xz
   FFMPEG_SHA256: 99ac3849c1910e8a2e0dc16da11bbacb2bd6e8c445b5d180e5540cb57871a8bf
+  # The `windows` job's ffmpeg: BtbN win64 gpl n9.0.2, the same major as the Linux pin.
+  # TODO: mirror this to the project's own release (like ci-ffmpeg-n9.0.2 above) and
+  # repoint the URL, because BtbN prunes dated autobuilds and this link will 404.
+  FFMPEG_WIN_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
+  FFMPEG_WIN_SHA256: a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278
 
 on:
   push:
@@ -130,3 +135,74 @@ jobs:
       # The variant the Docker image actually ships (ADR-0043), one architecture over.
       - name: The same packages with the release build tag
         run: go test -tags tailscale -timeout $(make -s amd64-timeout) $(make -s amd64-pkgs)
+
+  # The suite on native Windows (branch fix/windows-portability made it portable; see
+  # .claude/scratch/windows-build). Docker stays the supported way to run the server
+  # (ADR-0006); this job keeps the code from regressing on Windows.
+  #
+  # vet and build are blocking. The go test steps are `continue-on-error: true` because
+  # five tests are load/timing flakes on a slow Windows machine (Defender scanning, a
+  # shared runner): see .claude/scratch/load-timing-flakes. Making these steps blocking
+  # (delete the two `continue-on-error` lines) is that bucket's exit criterion.
+  windows:
+    runs-on: windows-latest
+    # internal/api alone took ~20 minutes on a Windows VM; the suite needs headroom.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Same requirement as the Linux jobs: internal/api builds its media fixtures with
+      # ffmpeg, and those tests FAIL without it. Pinned by URL + sha256 (see `env:`);
+      # the archive is not extracted unless the hash matches.
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:FFMPEG_WIN_URL -OutFile ffmpeg.zip
+          $got = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:FFMPEG_WIN_SHA256) { throw "ffmpeg sha256 mismatch: $got" }
+          Expand-Archive ffmpeg.zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg"
+          $bin = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1).FullName + "\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      # Installed to match the Linux `check` job's toolchain. The web build itself is not
+      # run: the tests use the committed placeholder bundle, which go:embed accepts.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # internal/bundled embeds gitignored BUILD OUTPUT, so a checkout has none and
+      # `go test ./internal/bundled/...` fails without this. The scripts are run directly
+      # rather than through `make plugins`: GNU make is not reliably on windows-latest,
+      # and the target is only these two scripts (plus a release guard that needs a key
+      # this job does not have). The arguments are the Makefile's BUNDLED_DIR and
+      # PLUGIN_BUILD_DIR. bash is Git for Windows' bash, which the scripts need.
+      - name: The bundled plugin modules
+        shell: bash
+        run: |
+          ./scripts/build-bundled-plugins.sh internal/bundled/modules bin/plugins
+          ./scripts/sign-bundled-plugins.sh internal/bundled/modules
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go vet (tailscale tag)
+        run: go vet -tags=tailscale ./...
+
+      - name: go build
+        run: go build ./...
+
+      # The package list is `make -s -n test-go`'s. -count=1 so nothing is a cached PASS.
+      # Non-blocking until the flake bucket closes (see the job comment).
+      - name: go test
+        continue-on-error: true
+        run: go test -count=1 -timeout 60m ./... ./pluginapi/... ./pluginsdk/... ./plugins/anidb/... ./plugins/fanarttv/... ./plugins/musicbrainz/... ./plugins/oidc/... ./plugins/omdb/... ./plugins/opensubtitles/... ./plugins/theaudiodb/... ./plugins/thetvdb/... ./plugins/tmdb/...
+
+      # The variant the Docker image ships (ADR-0043): only the packages that differ.
+      - name: go test (tailscale tag)
+        continue-on-error: true
+        run: go test -count=1 -timeout 30m -tags=tailscale ./cmd/obelo/ ./internal/tailnet/
