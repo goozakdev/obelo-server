@@ -95,14 +95,19 @@ func TestTwoLibrariesEnrichingConcurrentlyKeepTheInterval(t *testing.T) {
 	if len(at) != 6 {
 		t.Fatalf("the stand-in saw %d requests, want 6", len(at))
 	}
-	// A little slack for scheduling: the pacer reserves the slot before sleeping, so
-	// a gap can only be SHORT if two requests genuinely raced past it.
-	const slack = 5 * time.Millisecond
-	for i, g := range gaps(at) {
-		if g < interval-slack {
-			t.Errorf("requests %d and %d were %v apart, want at least %v — two Libraries are "+
-				"pacing themselves separately, which is exactly the shape ADR-0049 was "+
-				"written about (all gaps: %v)", i, i+1, g, interval, gaps(at))
+	// The pacer guarantees the spacing of RELEASES (pluginsdk/pacer.go stamps last when
+	// a request is let go), not of arrivals: a request delayed between release and the
+	// stand-in's handler makes one gap long and the next short, so a per-pair gap
+	// assertion flakes on a starved host. What survives that jitter is the cumulative
+	// spacing: request i cannot arrive earlier than i intervals after request 0, give
+	// or take one interval of delay on either end. Unpaced requests arrive together
+	// and miss this by a wide margin.
+	const slack = interval
+	for i := 1; i < len(at); i++ {
+		if got, want := at[i].Sub(at[0]), time.Duration(i)*interval-slack; got < want {
+			t.Errorf("request %d arrived %v after the first, want at least %v — two Libraries "+
+				"are pacing themselves separately, which is exactly the shape ADR-0049 was "+
+				"written about (all gaps: %v)", i, got, want, gaps(at))
 		}
 	}
 }
