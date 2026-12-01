@@ -588,8 +588,10 @@ func TestASocketIsClosedWhenItsCallEnds(t *testing.T) {
 
 	t.Run("the deadline", func(t *testing.T) {
 		far := plainEcho(t)
-		// Long enough that the call has time left, after its FetchGrace (1s), to open.
-		const budget = 1300 * time.Millisecond
+		// Long enough that the call has seconds left, after its FetchGrace (1s), for a
+		// starved host to start the guest and reach open: at 300ms the open was
+		// sometimes refused undialled, and the far end saw no connection at all.
+		const budget = plugins.DefaultFetchGrace + 3*time.Second
 		provider, _, _ := socketDirectory(t, socketValues(far.addr, "open|write=ping|read|hang", plaintextAllowed),
 			plugins.Options{CallTimeout: budget})
 		start := time.Now()
