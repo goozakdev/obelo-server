@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -792,5 +793,29 @@ func TestRenameWithRetryOutlastsATransientSharingViolation(t *testing.T) {
 	renameFile = func(a, b string) error { return errors.New("still open") }
 	if err := renameWithRetry(from, to); err == nil || !strings.Contains(err.Error(), "still open") {
 		t.Fatalf("renameWithRetry = %v, want the final error", err)
+	}
+}
+
+// TestRenameWithRetryDoesNotRetryAGoneTarget: when the file or its directory is gone
+// (the session ended and cleaned up), no wait will bring it back, so the rename is
+// tried once and the not-exist error is returned at once.
+func TestRenameWithRetryDoesNotRetryAGoneTarget(t *testing.T) {
+	real := renameFile
+	t.Cleanup(func() { renameFile = real })
+	calls := 0
+	renameFile = func(a, b string) error {
+		calls++
+		return &os.LinkError{Op: "rename", Old: a, New: b, Err: fs.ErrNotExist}
+	}
+	start := time.Now()
+	err := renameWithRetry("a.end", "a")
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("renameWithRetry = %v, want the not-exist error", err)
+	}
+	if calls != 1 {
+		t.Errorf("rename attempts = %d, want 1", calls)
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("took %v, want no backoff wait", d)
 	}
 }

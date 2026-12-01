@@ -3,7 +3,9 @@ package onlinesource
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"math"
 	"os"
@@ -356,8 +358,11 @@ func (s *Service) finishPlaylist(sessionID string, r *run) {
 	// so a failure is retried briefly before giving up.
 	err = renameWithRetry(tmp, path)
 	if err != nil {
-		log.Printf("obelo: online source: could not finish playlist %s: %v", path, err)
 		_ = os.Remove(tmp)
+		if errors.Is(err, fs.ErrNotExist) {
+			return // The session ended and its directory went with it; nothing to finish.
+		}
+		log.Printf("obelo: online source: could not finish playlist %s: %v", path, err)
 	}
 }
 
@@ -365,13 +370,14 @@ func (s *Service) finishPlaylist(sessionID string, r *run) {
 var renameFile = os.Rename
 
 // renameWithRetry is os.Rename retried with a doubling backoff, about a second in all.
+// A file or directory that is gone is not retried: waiting will not bring it back.
 func renameWithRetry(from, to string) error {
 	var err error
 	for delay := 10 * time.Millisecond; ; delay *= 2 {
 		if err = renameFile(from, to); err == nil {
 			return nil
 		}
-		if delay > 640*time.Millisecond {
+		if errors.Is(err, fs.ErrNotExist) || delay > 640*time.Millisecond {
 			return err
 		}
 		time.Sleep(delay)
