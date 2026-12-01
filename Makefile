@@ -9,7 +9,10 @@
 
 WEB_DIR := web
 EMBED_DIR := internal/webui/dist
-BIN := bin/obelo
+# A native Windows build (make under Git Bash sets OS=Windows_NT) needs the .exe
+# suffix to be runnable from PowerShell/cmd. A BIN given on the command line
+# (scripts/package-release.sh) overrides this.
+BIN := bin/obelo$(if $(filter Windows_NT,$(OS)),.exe,)
 
 # Build-time default metadata credentials (ADR-0032). EMPTY here and in source: a
 # plain `make build` bundles NO keys, so a build-from-source binary is credential-
