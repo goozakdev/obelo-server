@@ -20,23 +20,15 @@ func TestSubtitleExtractBudgetScalesWithFileSize(t *testing.T) {
 	if err := os.WriteFile(small, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	big := filepath.Join(dir, "big.mkv")
-	f, err := os.Create(big)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Truncate(60 << 30); err != nil { // sparse 60 GiB
-		t.Fatal(err)
-	}
-	f.Close()
-
 	if got := subtitleExtractBudget(small); got != subtitleExtractTimeout {
 		t.Errorf("small file budget = %v, want the %v floor", got, subtitleExtractTimeout)
 	}
 	if got := subtitleExtractBudget(filepath.Join(dir, "missing")); got != subtitleExtractTimeout {
 		t.Errorf("missing file budget = %v, want the floor", got)
 	}
-	if got := subtitleExtractBudget(big); got < 10*time.Minute {
+	// A real 60 GiB file needs 60 GiB of disk on NTFS (not sparse), so the
+	// size rule is checked directly rather than through a file.
+	if got := subtitleExtractBudgetForSize(60 << 30); got < 10*time.Minute {
 		t.Errorf("60 GiB budget = %v, want >= 10m (a fixed 30s cap cannot demux it)", got)
 	}
 }

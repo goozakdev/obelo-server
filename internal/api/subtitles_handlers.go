@@ -51,9 +51,19 @@ const subtitleExtractBytesPerSec = 20 << 20
 // subtitleExtractBudget returns the extraction timeout for the file at path:
 // the base floor plus the time to read the whole file at the assumed rate.
 func subtitleExtractBudget(path string) time.Duration {
+	var size int64
+	if fi, err := os.Stat(path); err == nil {
+		size = fi.Size()
+	}
+	return subtitleExtractBudgetForSize(size)
+}
+
+// subtitleExtractBudgetForSize is the size -> timeout rule behind
+// subtitleExtractBudget; a size <= 0 (unknown or empty) gets the floor.
+func subtitleExtractBudgetForSize(size int64) time.Duration {
 	d := subtitleExtractTimeout
-	if fi, err := os.Stat(path); err == nil && fi.Size() > 0 {
-		d += time.Duration(fi.Size()/subtitleExtractBytesPerSec) * time.Second
+	if size > 0 {
+		d += time.Duration(size/subtitleExtractBytesPerSec) * time.Second
 	}
 	return d
 }
