@@ -762,3 +762,35 @@ func TestASessionEndedDuringTheReResolveLeavesNoNote(t *testing.T) {
 		t.Fatal("a session the User ended left the no-longer-available note")
 	}
 }
+
+// TestRenameWithRetryOutlastsATransientSharingViolation: Windows refuses to rename over
+// a playlist a player has open, for as long as it reads. The rename is retried, so the
+// ENDLIST still lands; a rename that never succeeds is reported, not swallowed.
+func TestRenameWithRetryOutlastsATransientSharingViolation(t *testing.T) {
+	real := renameFile
+	t.Cleanup(func() { renameFile = real })
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "a.end"), filepath.Join(dir, "a")
+	if err := os.WriteFile(from, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fails := 3
+	renameFile = func(a, b string) error {
+		if fails > 0 {
+			fails--
+			return errors.New("sharing violation")
+		}
+		return real(a, b)
+	}
+	if err := renameWithRetry(from, to); err != nil {
+		t.Fatalf("renameWithRetry = %v, want success after the third retry", err)
+	}
+	if b, _ := os.ReadFile(to); string(b) != "new" {
+		t.Fatalf("target = %q, want %q", b, "new")
+	}
+
+	renameFile = func(a, b string) error { return errors.New("still open") }
+	if err := renameWithRetry(from, to); err == nil || !strings.Contains(err.Error(), "still open") {
+		t.Fatalf("renameWithRetry = %v, want the final error", err)
+	}
+}

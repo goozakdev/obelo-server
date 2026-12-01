@@ -352,8 +352,29 @@ func (s *Service) finishPlaylist(sessionID string, r *run) {
 		return
 	}
 	// A rename, so a player reading the playlist sees the old one or the new, never half.
-	if err := os.Rename(tmp, path); err != nil {
+	// Windows refuses to rename over a file another handle has open (a player mid-read),
+	// so a failure is retried briefly before giving up.
+	err = renameWithRetry(tmp, path)
+	if err != nil {
+		log.Printf("obelo: online source: could not finish playlist %s: %v", path, err)
 		_ = os.Remove(tmp)
+	}
+}
+
+// renameFile is os.Rename; a variable so a test can stand in for a Windows sharing violation.
+var renameFile = os.Rename
+
+// renameWithRetry is os.Rename retried with a doubling backoff, about a second in all.
+func renameWithRetry(from, to string) error {
+	var err error
+	for delay := 10 * time.Millisecond; ; delay *= 2 {
+		if err = renameFile(from, to); err == nil {
+			return nil
+		}
+		if delay > 640*time.Millisecond {
+			return err
+		}
+		time.Sleep(delay)
 	}
 }
 
