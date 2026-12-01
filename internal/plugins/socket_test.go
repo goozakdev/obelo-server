@@ -605,8 +605,13 @@ func TestASocketIsClosedWhenItsCallEnds(t *testing.T) {
 		far.mu.Lock()
 		closedAt := far.closedAt[0]
 		far.mu.Unlock()
-		if late := closedAt.Sub(start); late > budget+100*time.Millisecond {
-			t.Fatalf("the connection was closed %s after the call began, past its %s deadline", late, budget)
+		// The close follows the deadline by the kill, the teardown and the far end's own
+		// accept loop noticing, and a starved host stretches each: a Windows VM run
+		// overshot 100ms by 3.8ms. 500ms is still an eighth of the budget, and a socket
+		// nobody closes is caught by waitClosed above, not by this bound.
+		const slack = 500 * time.Millisecond
+		if late := closedAt.Sub(start); late > budget+slack {
+			t.Fatalf("the connection was closed %s after the call began, past its %s deadline plus %s slack (bound %s)", late, budget, slack, budget+slack)
 		}
 	})
 
