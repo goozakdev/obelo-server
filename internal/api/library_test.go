@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/goozakdev/obelo-server/internal/testharness"
@@ -42,6 +44,12 @@ func createLibrary(t *testing.T, srv *testharness.Server, token string, body map
 	return status, out, raw
 }
 
+// hostPath turns a POSIX-style absolute path into one that is absolute on the host:
+// on Windows a path needs a volume, so it borrows the temp directory's.
+func hostPath(p string) string {
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(p)
+}
+
 // TestCreateLibraryHappyPath: an Admin creates a Movie Library over multiple
 // roots and gets it back with its merged root folders.
 func TestCreateLibraryHappyPath(t *testing.T) {
@@ -52,7 +60,7 @@ func TestCreateLibraryHappyPath(t *testing.T) {
 	status, lib, body := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies", "/mnt/films"},
+		"rootFolders": []string{hostPath("/data/movies"), hostPath("/mnt/films")},
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body: %s", status, body)
@@ -83,12 +91,12 @@ func TestCreateLibraryNormalizesPaths(t *testing.T) {
 	_, lib, body := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies/./"},
+		"rootFolders": []string{hostPath("/data/movies/./")},
 	})
 	if len(lib.RootFolders) != 1 {
 		t.Fatalf("rootFolders = %+v; body: %s", lib.RootFolders, body)
 	}
-	if got := lib.RootFolders[0].Path; got != "/data/movies" {
+	if got := lib.RootFolders[0].Path; got != hostPath("/data/movies") {
 		t.Errorf("normalized path = %q, want /data/movies", got)
 	}
 }
@@ -103,7 +111,7 @@ func TestListAndGetLibrary(t *testing.T) {
 	_, created, _ := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	})
 
 	var list librariesListResp
@@ -156,7 +164,7 @@ func TestDeleteLibrary(t *testing.T) {
 	_, created, _ := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	})
 
 	status, body := srv.JSON(http.MethodDelete, "/api/v1/libraries/"+created.ID, token, nil, nil)
@@ -196,7 +204,7 @@ func TestFolderOverlapRejected(t *testing.T) {
 	if status, _, body := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	}); status != http.StatusCreated {
 		t.Fatalf("seed library status = %d; body: %s", status, body)
 	}
@@ -205,10 +213,10 @@ func TestFolderOverlapRejected(t *testing.T) {
 		name string
 		path string
 	}{
-		{"exact", "/data/movies"},
-		{"exact with trailing slash", "/data/movies/"},
-		{"child", "/data/movies/4k"},
-		{"parent", "/data"},
+		{"exact", hostPath("/data/movies")},
+		{"exact with trailing slash", hostPath("/data/movies/")},
+		{"child", hostPath("/data/movies/4k")},
+		{"parent", hostPath("/data")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,7 +239,7 @@ func TestFolderOverlapRejected(t *testing.T) {
 	if status, _, body := createLibrary(t, srv, token, map[string]any{
 		"name":        "Sibling",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies-extra"},
+		"rootFolders": []string{hostPath("/data/movies-extra")},
 	}); status != http.StatusCreated {
 		t.Fatalf("sibling path should be allowed, status = %d; body: %s", status, body)
 	}
@@ -249,7 +257,7 @@ func TestAcceptTVAndMusicKinds(t *testing.T) {
 		status, body := srv.JSON(http.MethodPost, "/api/v1/libraries", token, map[string]any{
 			"name":        "Lib " + k,
 			"kind":        k,
-			"rootFolders": []string{"/data/" + k},
+			"rootFolders": []string{hostPath("/data/" + k)},
 		}, &lib)
 		if status != http.StatusCreated {
 			t.Fatalf("create %s status = %d, want 201; body: %s", k, status, body)
@@ -264,7 +272,7 @@ func TestAcceptTVAndMusicKinds(t *testing.T) {
 	status, body := srv.JSON(http.MethodPost, "/api/v1/libraries", token, map[string]any{
 		"name":        "Bad",
 		"kind":        "photos",
-		"rootFolders": []string{"/data/photos"},
+		"rootFolders": []string{hostPath("/data/photos")},
 	}, &env)
 	if status != http.StatusBadRequest {
 		t.Fatalf("unknown kind status = %d, want 400; body: %s", status, body)
@@ -284,7 +292,7 @@ func TestRejectEmptyNameAndNoRoots(t *testing.T) {
 		name string
 		body map[string]any
 	}{
-		{"empty name", map[string]any{"name": "  ", "kind": "movie", "rootFolders": []string{"/data/movies"}}},
+		{"empty name", map[string]any{"name": "  ", "kind": "movie", "rootFolders": []string{hostPath("/data/movies")}}},
 		{"no roots", map[string]any{"name": "Movies", "kind": "movie", "rootFolders": []string{}}},
 		{"relative root", map[string]any{"name": "Movies", "kind": "movie", "rootFolders": []string{"relative/path"}}},
 	}
@@ -330,7 +338,7 @@ func TestLibraryManagementAdminOnly(t *testing.T) {
 	status, body = srv.JSON(http.MethodPost, "/api/v1/libraries", memberToken, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	}, &env)
 	if status != http.StatusForbidden {
 		t.Fatalf("member POST status = %d, want 403; body: %s", status, body)
@@ -356,7 +364,7 @@ func TestUpdateLibraryRenames(t *testing.T) {
 	_, created, _ := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	})
 
 	var updated libraryResp
@@ -368,7 +376,7 @@ func TestUpdateLibraryRenames(t *testing.T) {
 	if updated.Name != "Films" {
 		t.Errorf("name = %q, want Films", updated.Name)
 	}
-	if len(updated.RootFolders) != 1 || updated.RootFolders[0].Path != "/data/movies" {
+	if len(updated.RootFolders) != 1 || updated.RootFolders[0].Path != hostPath("/data/movies") {
 		t.Errorf("roots = %+v, want unchanged [/data/movies]", updated.RootFolders)
 	}
 }
@@ -383,12 +391,12 @@ func TestUpdateLibraryAddsRoots(t *testing.T) {
 	_, created, _ := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	})
 
 	var updated libraryResp
 	status, body := srv.JSON(http.MethodPatch, "/api/v1/libraries/"+created.ID, token,
-		map[string]any{"addRootFolders": []string{"/mnt/films/"}}, &updated)
+		map[string]any{"addRootFolders": []string{hostPath("/mnt/films/")}}, &updated)
 	if status != http.StatusOK {
 		t.Fatalf("patch status = %d, want 200; body: %s", status, body)
 	}
@@ -400,7 +408,7 @@ func TestUpdateLibraryAddsRoots(t *testing.T) {
 		paths[r.Path] = true
 	}
 	// The added root is normalized (trailing slash collapsed).
-	if !paths["/data/movies"] || !paths["/mnt/films"] {
+	if !paths[hostPath("/data/movies")] || !paths[hostPath("/mnt/films")] {
 		t.Errorf("roots = %+v, want /data/movies and /mnt/films", updated.RootFolders)
 	}
 }
@@ -416,12 +424,12 @@ func TestUpdateLibraryRejectsOverlap(t *testing.T) {
 	_, a, _ := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	})
 	if _, _, body := createLibrary(t, srv, token, map[string]any{
 		"name":        "Shows",
 		"kind":        "tv",
-		"rootFolders": []string{"/data/tv"},
+		"rootFolders": []string{hostPath("/data/tv")},
 	}); body == nil {
 		t.Fatal("seed second library failed")
 	}
@@ -429,7 +437,7 @@ func TestUpdateLibraryRejectsOverlap(t *testing.T) {
 	// Adding a root that nests inside the Library's own existing root is ambiguous.
 	var env errorEnvelope
 	status, body := srv.JSON(http.MethodPatch, "/api/v1/libraries/"+a.ID, token,
-		map[string]any{"addRootFolders": []string{"/data/movies/4k"}}, &env)
+		map[string]any{"addRootFolders": []string{hostPath("/data/movies/4k")}}, &env)
 	if status != http.StatusConflict || env.Error.Code != "FOLDER_OVERLAP" {
 		t.Errorf("own-root overlap: status=%d code=%q, want 409 FOLDER_OVERLAP; body: %s",
 			status, env.Error.Code, body)
@@ -438,7 +446,7 @@ func TestUpdateLibraryRejectsOverlap(t *testing.T) {
 	// Adding a root owned by another Library is likewise rejected.
 	env = errorEnvelope{}
 	status, body = srv.JSON(http.MethodPatch, "/api/v1/libraries/"+a.ID, token,
-		map[string]any{"addRootFolders": []string{"/data/tv"}}, &env)
+		map[string]any{"addRootFolders": []string{hostPath("/data/tv")}}, &env)
 	if status != http.StatusConflict || env.Error.Code != "FOLDER_OVERLAP" {
 		t.Errorf("cross-library overlap: status=%d code=%q, want 409 FOLDER_OVERLAP; body: %s",
 			status, env.Error.Code, body)
@@ -474,7 +482,7 @@ func TestUpdateLibraryAdminOnly(t *testing.T) {
 	_, created, _ := createLibrary(t, srv, token, map[string]any{
 		"name":        "Movies",
 		"kind":        "movie",
-		"rootFolders": []string{"/data/movies"},
+		"rootFolders": []string{hostPath("/data/movies")},
 	})
 
 	var env errorEnvelope

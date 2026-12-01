@@ -134,7 +134,7 @@ func TestFixMatchUnknownLibrary(t *testing.T) {
 	srv := testharness.New(t)
 	token := adminToken(t, srv)
 	status, _ := srv.JSON(http.MethodPost, "/api/v1/libraries/no-such/fix-match", token, map[string]any{
-		"folderPath": "/tmp/x", "title": "X",
+		"folderPath": hostPath("/tmp/x"), "title": "X",
 	}, nil)
 	if status != http.StatusNotFound {
 		t.Errorf("fix-match unknown lib = %d, want 404", status)
@@ -152,7 +152,7 @@ func TestFixMatchRequiresAdmin(t *testing.T) {
 	mTok := login(t, srv, "m", "memberpass123", "P", "ios", "mc").Token
 
 	status, _ := srv.JSON(http.MethodPost, "/api/v1/libraries/"+libID+"/fix-match", mTok, map[string]any{
-		"folderPath": "/tmp/x", "title": "X",
+		"folderPath": hostPath("/tmp/x"), "title": "X",
 	}, nil)
 	if status != http.StatusForbidden {
 		t.Errorf("member fix-match = %d, want 403", status)

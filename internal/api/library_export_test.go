@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -647,7 +648,7 @@ func TestExportNamesNoPath(t *testing.T) {
 				walk(fmt.Sprintf("%s[%d]", where, i), val)
 			}
 		case string:
-			if strings.HasPrefix(t2, "/") {
+			if strings.HasPrefix(t2, "/") || filepath.IsAbs(t2) {
 				t.Errorf("%s = %q: a /-rooted value crossed the Link", where, t2)
 			}
 			if strings.Contains(t2, root) {
@@ -671,7 +672,7 @@ func TestExportNamesNoPath(t *testing.T) {
 		t.Fatalf("title detail: %d; body: %s", status, body)
 	}
 	if len(detail.Editions) == 0 || len(detail.Editions[0].Files) == 0 ||
-		!strings.HasPrefix(detail.Editions[0].Files[0].Path, "/") {
+		!filepath.IsAbs(detail.Editions[0].Files[0].Path) {
 		t.Fatal("the browse API stopped carrying File paths; this test no longer proves anything")
 	}
 }

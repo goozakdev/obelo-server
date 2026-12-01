@@ -118,7 +118,7 @@ func TestSeekPreviewsEndToEndThroughTheApp(t *testing.T) {
 	}
 	for i, n := range names { // Charlie is the newest
 		if _, err := db.Exec(`UPDATE files SET added_at = ? WHERE path LIKE ?`,
-			time.Date(2024, 1, i+1, 0, 0, 0, 0, time.UTC).Format("2006-01-02 15:04:05"), "%/"+n+".mp4"); err != nil {
+			time.Date(2024, 1, i+1, 0, 0, 0, 0, time.UTC).Format("2006-01-02 15:04:05"), "%"+string(filepath.Separator)+n+".mp4"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,7 +142,7 @@ func TestSeekPreviewsEndToEndThroughTheApp(t *testing.T) {
 
 	// Touch Bravo and scan: its set, and only its set, is made again.
 	var bravoID string
-	if err := db.QueryRow(`SELECT id FROM files WHERE path LIKE '%/Bravo (2002).mp4'`).Scan(&bravoID); err != nil {
+	if err := db.QueryRow(`SELECT id FROM files WHERE path LIKE ?`, "%"+string(filepath.Separator)+"Bravo (2002).mp4").Scan(&bravoID); err != nil {
 		t.Fatal(err)
 	}
 	before := sheetStamps(t, dir)

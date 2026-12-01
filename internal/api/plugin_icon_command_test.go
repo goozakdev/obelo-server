@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -32,6 +33,9 @@ func TestThePluginsignCommandPacksAndSignsAnIconBesideTheManifest(t *testing.T) 
 	root := discordtest.RepoRoot(t)
 
 	bin := filepath.Join(dir, "pluginsign")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", bin, "./cmd/pluginsign")
 	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {

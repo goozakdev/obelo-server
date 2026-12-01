@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,9 @@ func TestSubtitleExtractBudgetScalesWithFileSize(t *testing.T) {
 // requests for one (session, track) run ONE ffmpeg extraction and all get the
 // full result.
 func TestWholeSubtitleVTTExtractsOnceConcurrently(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake ffmpeg is a /bin/sh script, which Windows cannot exec")
+	}
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "runs")
 	script := filepath.Join(dir, "fakeffmpeg")
