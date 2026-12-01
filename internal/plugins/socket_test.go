@@ -939,8 +939,12 @@ func TestTheSocketTLSFloorHoldsInAHandshake(t *testing.T) {
 	trusted := map[string]any{pluginapi.SocketTrustedCASetting: ca.pem}
 
 	control := legacy(tls.VersionTLS12)
-	provider, _, _ := socketDirectory(t, socketValues(control.addr, "open", trusted), plugins.Options{})
-	wantSteps(t, steps(t, provider), "ok:h=1:tls")
+	provider, _, log := socketDirectory(t, socketValues(control.addr, "open", trusted), plugins.Options{})
+	// The guest flattens every open error to "error"; the host's own account of why
+	// is in its log, so a control that fails names its cause.
+	if got := steps(t, provider); !reflect.DeepEqual(got, []string{"ok:h=1:tls"}) {
+		t.Fatalf("the control (TLS 1.2, trusted CA) was answered %q, want [ok:h=1:tls]; host log:\n%s", got, log.all())
+	}
 
 	for name, version := range map[string]uint16{"TLS 1.1": tls.VersionTLS11, "TLS 1.0": tls.VersionTLS10} {
 		t.Run(name, func(t *testing.T) {
