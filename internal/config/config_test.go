@@ -391,16 +391,16 @@ func TestTLSConfigFromEnv(t *testing.T) {
 	}
 }
 
-// TestValidateTLSFiles: with `files` mode explicitly asked for, a certificate
-// that cannot be used is a refusal to boot, not a fallback to plain HTTP
-// (ADR-0041 + the issue's boot posture). Every rejection must name the offending
-// path, because the operator's next action is to go and look at that file.
 // mentionsPath reports whether err names text, either verbatim or as a %q-quoted
 // string (which doubles the backslashes of a Windows path).
 func mentionsPath(err error, text string) bool {
 	return strings.Contains(err.Error(), text) || strings.Contains(err.Error(), strconv.Quote(text))
 }
 
+// TestValidateTLSFiles: with `files` mode explicitly asked for, a certificate
+// that cannot be used is a refusal to boot, not a fallback to plain HTTP
+// (ADR-0041 + the issue's boot posture). Every rejection must name the offending
+// path, because the operator's next action is to go and look at that file.
 func TestValidateTLSFiles(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := writeTestKeyPair(t, dir, "obelo.test")
