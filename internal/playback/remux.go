@@ -967,18 +967,26 @@ const (
 // widen it.
 var realignBurstWindow = 40 * time.Millisecond
 
+// readFile and isTransient are the read and the transient-error classification
+// waitReadFile uses; vars so a test can inject a fault Unix cannot produce.
+var (
+	readFile    = os.ReadFile
+	isTransient = isTransientReadErr
+)
+
 // waitReadFile reads path, retrying on os.IsNotExist until the file appears or
 // timeout elapses. ffmpeg's HLS muxer writes each segment and the playlist via a
 // temp file and an atomic rename (the temp_file flag), so once a path exists it is
 // complete — a successful os.ReadFile returns the whole file, never a partial. A
 // path that never appears within timeout returns the last not-exist error so the
-// caller can 404 a segment that genuinely will not be produced. Errors other than
-// not-exist (e.g. a permission fault) return immediately.
+// caller can 404 a segment that genuinely will not be produced. A transient error
+// (isTransientReadErr) is retried the same way and, if it never clears, returned.
+// Any other error (e.g. a permission fault) returns immediately.
 func waitReadFile(path string, timeout time.Duration) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error = os.ErrNotExist
 	for {
-		b, err := os.ReadFile(path)
+		b, err := readFile(path)
 		// A successful read of a NON-EMPTY file is complete. A 0-byte read is treated
 		// as "not ready": ffmpeg creates some artifacts (notably the fMP4 init segment)
 		// by opening the file and filling it a moment later WITHOUT the temp-file atomic
@@ -990,10 +998,10 @@ func waitReadFile(path string, timeout time.Duration) ([]byte, error) {
 				return b, nil
 			}
 			lastErr = os.ErrNotExist // keep waiting for ffmpeg to fill it
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		} else {
+		} else if os.IsNotExist(err) || isTransient(err) {
 			lastErr = err
+		} else {
+			return nil, err
 		}
 		if time.Now().After(deadline) {
 			return nil, lastErr

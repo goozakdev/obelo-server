@@ -1299,6 +1299,7 @@ func handleSessionHLS(svc *playback.Service, sessionID, file string) http.Handle
 			writeError(w, http.StatusNotFound, codeNotFound, "segment not available", nil)
 			return
 		case err != nil:
+			log.Printf("obelo: api: serving HLS %s for session %s: %v", file, sessionID, err)
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to serve HLS media", nil)
 			return
 		}
