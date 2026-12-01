@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -558,6 +559,9 @@ func cookieNames(cookies []*http.Cookie) []string {
 // hook is a normal arrangement, and this server does not get to overrule the
 // operator's filesystem.
 func TestWorldReadableKeyWarns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no owner/group/other mode bits (Perm() is always 0666), so the warning is not raised there")
+	}
 	logs := captureLog(t)
 
 	dir := t.TempDir()

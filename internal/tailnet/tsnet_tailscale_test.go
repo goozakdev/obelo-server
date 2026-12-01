@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -307,7 +308,9 @@ func TestStateDirectoryIsCreated0700(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the node state directory was not created: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
+	// Windows has no owner/group/other mode bits (Perm() is always 0777), so there is
+	// nothing to assert there.
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o700 {
 		t.Errorf("state directory is mode %04o, want 0700 — it holds the node key, and anyone who can read it can be this node on the operator's Tailnet", perm)
 	}
 }
