@@ -694,6 +694,10 @@ func TestTailnetHTTPSFailureKeepsPlainHTTPServing(t *testing.T) {
 	// is read in two places (this log and the settings panel), so its wording gets
 	// tuned for both — see failureMessage. A test that pins capitalisation fails on
 	// a reword that improved it, which teaches the next person to delete the test.
+	//
+	// The supervisor logs from its own goroutine, and serving(tn) can turn true before
+	// that line is written, so wait for it rather than reading the log once.
+	eventually(t, "the certificate failure to be logged", func() bool { return strings.Contains(logs.String(), "serving normally") })
 	got := logs.String()
 	for _, want := range []string{
 		"serving normally",             // what is unaffected, which is the reassurance
