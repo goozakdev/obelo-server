@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -18,6 +19,9 @@ import (
 func TestMovieScanSkipsUnreadableFolder(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root bypasses directory permissions; cannot simulate an unreadable folder")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 000 does not make a directory unreadable on Windows; there is no such state to simulate")
 	}
 	orig := readDirBackoffs
 	readDirBackoffs = nil // mode-000 is persistent; skip the retry sleeps

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -163,7 +164,9 @@ func TestACMECacheSurvivesRestartWithoutReissuing(t *testing.T) {
 	// process umask can only ever clear bits — so an exact comparison would fail
 	// on a box with an unusual umask for a directory that is, if anything, MORE
 	// private than asked for. The property that matters is the one asserted.
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+	// Windows has no owner/group/other mode bits (Perm() is always 0777), so there is
+	// nothing to assert there.
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
 		t.Errorf("ACME cache directory mode = %04o, want 0700 — nothing beyond the owner may read it, because it holds the ACME account key and every issued private key", perm)
 	}
 	if entries, err := os.ReadDir(cacheDir); err != nil || len(entries) == 0 {

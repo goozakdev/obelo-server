@@ -2,6 +2,8 @@ package library
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/goozakdev/obelo-server/internal/store"
@@ -20,13 +22,19 @@ func (f *fakeStore) CreateLibrary(id, name, kind string, roots []store.LibraryRo
 	return store.Library{ID: id, Name: name, Kind: kind}, nil
 }
 
+// hostPath turns a POSIX-style absolute path into one that is absolute on the host:
+// on Windows a path needs a volume, so it borrows the temp directory's.
+func hostPath(p string) string {
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(p)
+}
+
 // A folder listed twice in one request is de-duplicated, as prepareRoots intends,
 // rather than rejected as an overlap of the folder with itself.
 func TestCreateDeduplicatesRepeatedRootFolders(t *testing.T) {
 	f := &fakeStore{}
 	_, err := NewService(f).Create(CreateInput{
 		Name: "Movies", Kind: "movie",
-		RootFolders: []string{"/media/movies", "/media/movies/", "/media/music"},
+		RootFolders: []string{hostPath("/media/movies"), hostPath("/media/movies/"), hostPath("/media/music")},
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -40,7 +48,7 @@ func TestCreateDeduplicatesRepeatedRootFolders(t *testing.T) {
 func TestCreateRejectsNestedRootFoldersInOneRequest(t *testing.T) {
 	_, err := NewService(&fakeStore{}).Create(CreateInput{
 		Name: "Movies", Kind: "movie",
-		RootFolders: []string{"/media/movies", "/media/movies/4k"},
+		RootFolders: []string{hostPath("/media/movies"), hostPath("/media/movies/4k")},
 	})
 	if !errors.Is(err, ErrFolderOverlap) {
 		t.Fatalf("err = %v, want ErrFolderOverlap", err)

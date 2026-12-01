@@ -731,6 +731,9 @@ func TestStoreWritesAreNotMadeAtTheLowestPriority(t *testing.T) {
 // rematrix for stereo and 5.1, whatever downmix levels the stream carries — so
 // two renditions of one soundtrack print alike.
 func TestFFmpegDownmixesTheFrontOfEveryLayoutAlike(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake ffmpeg is a /bin/sh script, which Windows cannot exec")
+	}
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	bin := filepath.Join(dir, "ffmpeg")

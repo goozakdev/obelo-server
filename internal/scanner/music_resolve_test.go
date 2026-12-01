@@ -3,6 +3,7 @@ package scanner
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -17,6 +18,9 @@ import (
 func TestDiscoverMusicRootSkipsUnreadableSubtree(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root bypasses directory permissions; cannot simulate an unreadable subtree")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 000 does not make a directory unreadable on Windows; there is no such state to simulate")
 	}
 	// Keep the test fast: a mode-000 directory is a *persistent* failure, so the
 	// retry budget would otherwise sleep ~1s. Drop the backoffs for this test.

@@ -100,7 +100,7 @@ func TestMigrateIdempotent(t *testing.T) {
 // Library root (so a loose yearless movie is individually fixable) and the FOLDER
 // for a foldered movie — matching how the scanner keys overrides.
 func TestOverrideAnchor(t *testing.T) {
-	roots := []string{"/media/movies", "/mnt/more"}
+	roots := []string{filepath.FromSlash("/media/movies"), filepath.FromSlash("/mnt/more")}
 	cases := []struct {
 		name string
 		path string
@@ -114,13 +114,14 @@ func TestOverrideAnchor(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := store.OverrideAnchor(c.path, roots); got != c.want {
-				t.Errorf("OverrideAnchor(%q) = %q, want %q", c.path, got, c.want)
+			path, want := filepath.FromSlash(c.path), filepath.FromSlash(c.want)
+			if got := store.OverrideAnchor(path, roots); got != want {
+				t.Errorf("OverrideAnchor(%q) = %q, want %q", path, got, want)
 			}
 		})
 	}
 	// A trailing slash on a configured root is normalized before comparing.
-	if got := store.OverrideAnchor("/media/movies/Bare.mkv", []string{"/media/movies/"}); got != "/media/movies/Bare.mkv" {
+	if got := store.OverrideAnchor(filepath.FromSlash("/media/movies/Bare.mkv"), []string{filepath.FromSlash("/media/movies/")}); got != filepath.FromSlash("/media/movies/Bare.mkv") {
 		t.Errorf("trailing-slash root: got %q, want the file path", got)
 	}
 }
@@ -130,7 +131,7 @@ func TestOverrideAnchor(t *testing.T) {
 // (the Episode file is nested in a Season subfolder), a Track's album folder; an
 // Episode (a numbering problem) has none.
 func TestNeedsReviewAnchor(t *testing.T) {
-	roots := []string{"/media/tv", "/media/movies", "/media/music"}
+	roots := []string{filepath.FromSlash("/media/tv"), filepath.FromSlash("/media/movies"), filepath.FromSlash("/media/music")}
 	cases := []struct {
 		name, kind, path, want string
 	}{
@@ -144,8 +145,9 @@ func TestNeedsReviewAnchor(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := store.NeedsReviewAnchor(c.kind, c.path, roots); got != c.want {
-				t.Errorf("NeedsReviewAnchor(%q, %q) = %q, want %q", c.kind, c.path, got, c.want)
+			path, want := filepath.FromSlash(c.path), filepath.FromSlash(c.want)
+			if got := store.NeedsReviewAnchor(c.kind, path, roots); got != want {
+				t.Errorf("NeedsReviewAnchor(%q, %q) = %q, want %q", c.kind, path, got, want)
 			}
 		})
 	}

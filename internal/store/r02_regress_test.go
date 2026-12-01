@@ -3,6 +3,7 @@ package store_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -74,6 +75,9 @@ func TestContinueWatchingMultipartDuration(t *testing.T) {
 // R02-12: a data-dir path containing URI metacharacters must open that path and
 // keep the pragmas.
 func TestOpenPathWithQueryChars(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("? and # are not legal in Windows filenames, so there is no such path to open")
+	}
 	dir := filepath.Join(t.TempDir(), "a?b#c")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,8 +210,8 @@ func TestEnrichmentConfig(t *testing.T) {
 	}
 
 	c.DataDir = "/data"
-	if c.ArtworkCacheDir() != "/data/artwork" {
-		t.Errorf("artwork cache dir = %q, want /data/artwork", c.ArtworkCacheDir())
+	if want := filepath.Join("/data", "artwork"); c.ArtworkCacheDir() != want {
+		t.Errorf("artwork cache dir = %q, want %q", c.ArtworkCacheDir(), want)
 	}
 }
 
@@ -394,6 +395,12 @@ func TestTLSConfigFromEnv(t *testing.T) {
 // that cannot be used is a refusal to boot, not a fallback to plain HTTP
 // (ADR-0041 + the issue's boot posture). Every rejection must name the offending
 // path, because the operator's next action is to go and look at that file.
+// mentionsPath reports whether err names text, either verbatim or as a %q-quoted
+// string (which doubles the backslashes of a Windows path).
+func mentionsPath(err error, text string) bool {
+	return strings.Contains(err.Error(), text) || strings.Contains(err.Error(), strconv.Quote(text))
+}
+
 func TestValidateTLSFiles(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := writeTestKeyPair(t, dir, "obelo.test")
@@ -435,7 +442,7 @@ func TestValidateTLSFiles(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Validate accepted %s; want a refusal so the server does not boot believing it has TLS", tc.name)
 			}
-			if !strings.Contains(err.Error(), tc.wantText) {
+			if !mentionsPath(err, tc.wantText) {
 				t.Errorf("Validate error = %v, want it to mention %q", err, tc.wantText)
 			}
 		})
@@ -452,7 +459,7 @@ func TestValidateTLSFiles(t *testing.T) {
 		c.TLSCertFile = unreadable
 		if err := c.Validate(); err == nil {
 			t.Error("Validate accepted an unreadable certificate file; want a refusal")
-		} else if !strings.Contains(err.Error(), unreadable) {
+		} else if !mentionsPath(err, unreadable) {
 			t.Errorf("Validate error = %v, want it to name %q", err, unreadable)
 		}
 	}
@@ -567,7 +574,7 @@ func TestValidateACMEDomainShapes(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Validate accepted OBELO_TLS_DOMAINS=%q; want a refusal", tc.domain)
 			}
-			if !strings.Contains(err.Error(), tc.wantText) {
+			if !mentionsPath(err, tc.wantText) {
 				t.Errorf("Validate error = %v, want it to mention %q", err, tc.wantText)
 			}
 			if !strings.Contains(err.Error(), tc.domain) {

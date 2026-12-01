@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -114,11 +115,17 @@ func main() {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command(gobin, "run", ".")
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
+	// go build + exec, not go run: on Windows go run cannot unlink its own temporary
+	// stub.exe afterwards (access denied) and exits 1.
+	stubExe := filepath.Join(t.TempDir(), "stub"+exeSuffix())
+	build := exec.Command(gobin, "build", "-o", stubExe, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	out, err := exec.Command(stubExe).CombinedOutput()
 	if err != nil {
-		t.Fatalf("go run: %v\n%s", err, out)
+		t.Fatalf("running the stub: %v\n%s", err, out)
 	}
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	want := strings.Join([]string{b64(vals["OBELO_BOOTSTRAP_TMDB_KEY"]), b64(vals["OBELO_BOOTSTRAP_FANART_KEY"]),
@@ -126,4 +133,11 @@ func main() {
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+}
+
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
 }
