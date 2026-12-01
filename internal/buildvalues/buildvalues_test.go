@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -117,7 +118,7 @@ func main() {
 	}
 	// go build + exec, not go run: on Windows go run cannot unlink its own temporary
 	// stub.exe afterwards (access denied) and exits 1.
-	stubExe := filepath.Join(t.TempDir(), "stub"+exeSuffix())
+	stubExe := filepath.Join(exeDir(t), "stub"+exeSuffix())
 	build := exec.Command(gobin, "build", "-o", stubExe, ".")
 	build.Dir = dir
 	if out, err := build.CombinedOutput(); err != nil {
@@ -140,4 +141,28 @@ func exeSuffix() string {
 		return ".exe"
 	}
 	return ""
+}
+
+// exeDir is a scratch directory for an executable the test is about to run. t.TempDir
+// is not used because its cleanup fails the test when Windows still has the just-run
+// exe locked (Defender's real-time scan holds it for a moment: "Access is denied").
+// Here the removal is retried for a few seconds, and if it still fails it is logged:
+// leaking one stub in the OS temp dir is acceptable, a red test is not.
+func exeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "buildvalues-exe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var err error
+		for i := 0; i < 20; i++ {
+			if err = os.RemoveAll(dir); err == nil {
+				return
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Logf("could not remove %s (leaked): %v", dir, err)
+	})
+	return dir
 }
