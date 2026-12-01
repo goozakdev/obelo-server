@@ -985,6 +985,8 @@ var (
 func waitReadFile(path string, timeout time.Duration) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error = os.ErrNotExist
+	var transient int
+	var lastTransient error
 	for {
 		b, err := readFile(path)
 		// A successful read of a NON-EMPTY file is complete. A 0-byte read is treated
@@ -995,11 +997,18 @@ func waitReadFile(path string, timeout time.Duration) ([]byte, error) {
 		// waiting for content is always correct and never masks a real empty result.
 		if err == nil {
 			if len(b) > 0 {
+				if transient > 0 {
+					log.Printf("obelo: playback: read of %s succeeded after %d transient retries; last error: %v", filepath.Base(path), transient, lastTransient)
+				}
 				return b, nil
 			}
 			lastErr = os.ErrNotExist // keep waiting for ffmpeg to fill it
-		} else if os.IsNotExist(err) || isTransient(err) {
+		} else if os.IsNotExist(err) {
 			lastErr = err
+		} else if isTransient(err) {
+			lastErr = err
+			lastTransient = err
+			transient++
 		} else {
 			return nil, err
 		}
