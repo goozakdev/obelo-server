@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -400,6 +401,10 @@ func warnIfACMECacheIsExposed(dir string) {
 	if err != nil {
 		return // The caller is already reporting whatever went wrong here.
 	}
+	// Windows has no owner/group/other bits: Perm() reads 0666/0777 whatever the ACL says.
+	if runtime.GOOS == "windows" {
+		return
+	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		log.Printf("obelo: WARNING: the ACME cache directory %s is mode %04o — readable beyond its owner, and it holds the ACME account key and every issued private key; anyone who can read it can impersonate this server. Consider chmod 700.", dir, perm)
 	}
@@ -416,6 +421,10 @@ func warnIfKeyIsExposed(keyFile string) {
 	info, err := os.Stat(keyFile)
 	if err != nil {
 		return // The caller is already reporting whatever went wrong here.
+	}
+	// Windows has no owner/group/other bits: Perm() reads 0666/0777 whatever the ACL says.
+	if runtime.GOOS == "windows" {
+		return
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		log.Printf("obelo: WARNING: TLS private key %s is mode %04o — readable beyond its owner; anyone who can read it can impersonate this server. Consider chmod 600.", keyFile, perm)

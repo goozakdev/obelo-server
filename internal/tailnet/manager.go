@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -560,6 +561,10 @@ func warnIfStateDirIsExposed(dir string) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return // The caller is already reporting whatever went wrong here.
+	}
+	// Windows has no owner/group/other bits: Perm() reads 0666/0777 whatever the ACL says.
+	if runtime.GOOS == "windows" {
+		return
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		log.Printf("obelo: tailnet: WARNING: the node state directory %s is mode %04o — readable beyond its owner, and it holds this node's key; anyone who can read it can join the operator's Tailnet as this server. Consider chmod 700.", dir, perm)
