@@ -38,23 +38,26 @@ import (
 // more of the call than the call has. This plugin asks for 90 seconds (it paces
 // itself at one request a second and one album search legitimately makes a dozen),
 // so the faithful figure here would be a stand-in slower than that, and the test
-// would take minutes to say one thing. It is run at 1/150th instead: a 600ms budget
-// leaving a 300ms grace, and a source that answers after 700ms. The RELATIONSHIP is
-// identical — the source outlives the room the budget leaves — and the shipped
-// numbers are asserted literally in internal/plugins:TestTheHostFetchDefaults and
-// in plugins/musicbrainz/musicbrainz (callBudget beside the manifest's figure).
+// would take minutes to say one thing. Only the budget is shrunk: a 2s budget with
+// production's own 1s grace (DefaultFetchGrace), leaving a 1s fetch window, and a
+// source that answers after 2.5s. The grace is NOT scaled down with it, because a
+// sub-second window cannot absorb a slow call on a CPU-starved host. The
+// RELATIONSHIP is identical — the source outlives the fetch window (budget minus
+// grace) — and the shipped numbers are asserted literally in
+// internal/plugins:TestTheHostFetchDefaults and in plugins/musicbrainz/musicbrainz
+// (callBudget beside the manifest's figure).
 //
 // THE PLUGIN IS WARMED UP FIRST. A Plugin pays a one-time first-use cost on its first
-// call, and on a slow machine that cost can exceed the scaled-down 300ms grace and get
-// the call deadline-killed for a reason that has nothing to do with the source.
-// Production's 1s grace and 30-90s budget absorb it; the scaled one cannot. So one
-// "full" pass runs against a stand-in that answers at once, and only then is the slow
-// answer armed for the pass the assertions are about.
+// call, and on a slow machine that cost can still be large enough to get the call
+// deadline-killed for a reason that has nothing to do with the source. Production's
+// 30-90s budget absorbs it; this shrunken one has less room, even with the full
+// grace. So one "full" pass runs against a stand-in that answers at once, and only
+// then is the slow answer armed for the pass the assertions are about.
 func TestASlowMusicSourceRetriesTheItemsAndDoesNotStrikeThePlugin(t *testing.T) {
-	// Not parallel: its 600ms call window is wall-clock time, which parallel tests eat.
+	// Not parallel: its 2s call window is wall-clock time, which parallel tests eat.
 	requireFixtures(t)
 
-	const answerAfter = 700 * time.Millisecond
+	const answerAfter = 2500 * time.Millisecond
 	var calls int32
 	var mu sync.Mutex
 	var armed atomic.Bool
@@ -72,7 +75,7 @@ func TestASlowMusicSourceRetriesTheItemsAndDoesNotStrikeThePlugin(t *testing.T) 
 
 	srv := testharness.New(t,
 		testharness.WithMusicBrainzEnabled(true),
-		testharness.WithPluginMetadataCallBudget(600*time.Millisecond, 300*time.Millisecond),
+		testharness.WithPluginMetadataCallBudget(2*time.Second, 1*time.Second),
 	)
 	token := adminToken(t, srv)
 	// Point the SHIPPED plugin at the stand-in, both hosts. The operator's own base
