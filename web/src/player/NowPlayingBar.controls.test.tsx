@@ -122,8 +122,8 @@ describe("NowPlayingBar — progress bar + time labels", () => {
     seedAndRender([entryFromTitle(movieSummary("t1", "Dune"))]);
     const video = (await screen.findByTestId("player-video")) as HTMLVideoElement;
     setMedia(video, 83, 203); // 1:23 elapsed, 2:00 remaining
-    expect(screen.getByTestId("now-playing-elapsed")).toHaveTextContent("1:23");
-    expect(screen.getByTestId("now-playing-remaining")).toHaveTextContent("-2:00");
+    await waitFor(() => expect(screen.getByTestId("now-playing-elapsed")).toHaveTextContent("1:23"));
+    await waitFor(() => expect(screen.getByTestId("now-playing-remaining")).toHaveTextContent("-2:00"));
   });
 
   it("seeking the progress bar seeks the element and fires a progress report", async () => {
