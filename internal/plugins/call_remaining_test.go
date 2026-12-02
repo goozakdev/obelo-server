@@ -45,8 +45,11 @@ func TestCallRemainingMillis(t *testing.T) {
 		if got == nil {
 			t.Fatal("callRemainingMillis(2.5s) = nil, want ~2500")
 		}
-		if *got < 2499 || *got > 2501 {
-			t.Fatalf("callRemainingMillis(2.5s) = %d, want 2500 +/- 1", *got)
+		// Wall time passes between WithTimeout and the call, so a loaded machine
+		// reads below 2500: allow 100 ms for scheduling. The upper bound stays
+		// tight, since ceil rounds up by at most 1 ms and time only subtracts.
+		if *got < 2400 || *got > 2501 {
+			t.Fatalf("callRemainingMillis(2.5s) = %d, want within [2400, 2501]", *got)
 		}
 	})
 }
