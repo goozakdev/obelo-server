@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +43,13 @@ import (
 // identical — the source outlives the room the budget leaves — and the shipped
 // numbers are asserted literally in internal/plugins:TestTheHostFetchDefaults and
 // in plugins/musicbrainz/musicbrainz (callBudget beside the manifest's figure).
+//
+// THE PLUGIN IS WARMED UP FIRST. A Plugin pays a one-time first-use cost on its first
+// call, and on a slow machine that cost can exceed the scaled-down 300ms grace and get
+// the call deadline-killed for a reason that has nothing to do with the source.
+// Production's 1s grace and 30-90s budget absorb it; the scaled one cannot. So one
+// "full" pass runs against a stand-in that answers at once, and only then is the slow
+// answer armed for the pass the assertions are about.
 func TestASlowMusicSourceRetriesTheItemsAndDoesNotStrikeThePlugin(t *testing.T) {
 	// Not parallel: its 600ms call window is wall-clock time, which parallel tests eat.
 	requireFixtures(t)
@@ -49,11 +57,14 @@ func TestASlowMusicSourceRetriesTheItemsAndDoesNotStrikeThePlugin(t *testing.T) 
 	const answerAfter = 700 * time.Millisecond
 	var calls int32
 	var mu sync.Mutex
+	var armed atomic.Bool
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		time.Sleep(answerAfter)
+		if armed.Load() {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			time.Sleep(answerAfter)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"artists":[],"release-groups":[],"recordings":[]}`))
 	}))
@@ -77,6 +88,17 @@ func TestASlowMusicSourceRetriesTheItemsAndDoesNotStrikeThePlugin(t *testing.T) 
 
 	libID := createMusicLibrary(t, srv, token, musicRoot(t))
 	scanLib(t, srv, token, libID, "")
+
+	// Warm-up: the stand-in answers at once, so this pass costs the plugin nothing but
+	// its first-use cost, and must leave no strike or error behind.
+	if warm := enrichLib(t, srv, token, libID, "full"); warm.Total == 0 {
+		t.Skip("no titles in the music fixture")
+	}
+	if warmRow := pluginNamed(t, readPlugins(t, srv, token), "musicbrainz"); warmRow.DisabledByFailure || warmRow.LastError != "" {
+		t.Fatalf("the warm-up pass left the plugin disabled=%v lastError=%q; it must be clean "+
+			"before the slow source is armed", warmRow.DisabledByFailure, warmRow.LastError)
+	}
+	armed.Store(true)
 
 	res := enrichLib(t, srv, token, libID, "full")
 	if res.Total == 0 {
