@@ -946,10 +946,11 @@ func TestTheSocketTLSFloorHoldsInAHandshake(t *testing.T) {
 	trusted := map[string]any{pluginapi.SocketTrustedCASetting: ca.pem}
 
 	control := legacy(tls.VersionTLS12)
-	// The control is a TLS handshake under full-suite load on a slow VM; the default
-	// 10s call budget (9s of connect after the fetch grace) was once exhausted
-	// before it finished. Give it 30s (FetchTimeout, 20s, then bounds the connect).
-	// The legacy subtests below keep the default: they must fail, and fast.
+	// The control is a TLS handshake under full-suite load on a slow VM; loadWith's
+	// 2s default call budget (about 1s for queueing, connect and handshake after the
+	// 1s fetch grace) was once exhausted before it finished. Give it 30s
+	// (FetchTimeout, 20s, then bounds the connect). The legacy subtests below keep
+	// loadWith's 2s default: they must fail, and fast.
 	provider, _, log := socketDirectory(t, socketValues(control.addr, "open", trusted), plugins.Options{CallTimeout: 30 * time.Second})
 	// The guest flattens every open error to "error"; the host's own account of why
 	// is in its log, so a control that fails names its cause.
