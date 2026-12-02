@@ -26,6 +26,7 @@ import (
 )
 
 func main() {
+	useBundledTools()
 	// Diagnostic subcommands (e.g. debug-hls-boundaries) run and exit without
 	// booting the server.
 	if maybeRunDebugCommand() {

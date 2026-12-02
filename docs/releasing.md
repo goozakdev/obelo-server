@@ -8,10 +8,11 @@ git tag v0.2.0 && git push origin v0.2.0
 
 `.github/workflows/release.yml` then builds `linux/amd64`, `linux/arm64` and
 `darwin/arm64` archives (`obelo_<version>_<os>_<arch>.tar.gz`, holding `obelo`,
-`LICENSE`, `README.md`), writes `SHA256SUMS`, and creates a GitHub Release with
-generated notes. The version is the tag without the leading `v`, stamped into
-`internal/server.Version` (so `GET /server` and the User-Agent report it). ffmpeg is
-not bundled. Binaries carry the `tailscale` build tag.
+`LICENSE`, `README.md`) and a `windows/amd64` zip (see below), writes `SHA256SUMS`
+over all of them, and creates a GitHub Release with generated notes. The version is
+the tag without the leading `v`, stamped into `internal/server.Version` (so
+`GET /server` and the User-Agent report it). ffmpeg is not bundled in the Linux and
+macOS archives. Binaries carry the `tailscale` build tag.
 
 The release job `needs` the `check` job, which calls `.github/workflows/check.yml`
 (`workflow_call`): if the test gate fails, nothing is built or published.
@@ -21,6 +22,24 @@ artifact, versioned `0.0.0-dev`, and publishes nothing.
 
 Locally: `scripts/package-release.sh 0.2.0 linux amd64 dist` (needs Go, Node and `npm ci`
 in `web/`).
+
+## Windows zip and bundled ffmpeg
+
+`obelo_<version>_windows_amd64.zip` holds one top folder with `obelo.exe`, `LICENSE`,
+`README.md`, `ffmpeg.exe`, `ffprobe.exe`, `FFMPEG-LICENSE.txt` and `FFMPEG-SOURCE.txt`.
+At startup on Windows `obelo.exe` prepends its own directory to `PATH` when `ffmpeg.exe`
+sits beside it (`cmd/obelo/bundledtools_windows.go`), so the bundled copy is used.
+
+The ffmpeg is the unmodified BtbN win64 GPL build (n9.0.2), so the zip ships FFmpeg's GPL
+text and `FFMPEG-SOURCE.txt`, which points at the FFmpeg and BtbN build-script commits. The
+workflow downloads it from the project release `ci-ffmpeg-n9.0.2-win64` (pinned by URL and
+sha256 in `release.yml`; `windows.yml` uses the same mirror), which also carries the
+FFmpeg and BtbN source tarballs. To bump ffmpeg, publish a new mirror release with the new
+binary zip plus both source tarballs, then update the URL and sha256 in both workflows and
+the version, commits and mirror tag written into `FFMPEG-SOURCE.txt` by `scripts/package-release.sh`. Locally, set `PACKAGE_FFMPEG_ZIP` to the zip:
+`PACKAGE_FFMPEG_ZIP=ffmpeg.zip scripts/package-release.sh 0.2.0 windows amd64 dist`.
+
+The Windows binary is not Authenticode-signed, so SmartScreen warns on first run.
 
 ## Secrets (repository Actions secrets)
 
