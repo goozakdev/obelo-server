@@ -69,6 +69,11 @@ func (p *Pacer) Interval() time.Duration {
 // waiting and without marking, so a cancelled call does not make the next one pay
 // for a request that never happened.
 //
+// The same holds for a wait that would END after the call's deadline: it returns
+// context.DeadlineExceeded at once, without sleeping and without marking. Sleeping
+// until the deadline anyway would leave the guest only the sliver after it to answer
+// in, and the host kills a guest that overruns.
+//
 // It returns the error rather than panicking on it because the host's deadline is
 // real: a plugin asked to wait 1 second inside a call with 200 ms left should
 // give up and answer, not spin until the runtime unwinds it.
@@ -81,6 +86,9 @@ func (p *Pacer) Wait(ctx context.Context) error {
 
 	if p.interval > 0 && !p.last.IsZero() {
 		if wait := p.interval - time.Since(p.last); wait > 0 {
+			if dl, ok := ctx.Deadline(); ok && time.Now().Add(wait).After(dl) {
+				return context.DeadlineExceeded
+			}
 			if err := p.sleepFor(ctx, wait); err != nil {
 				return err
 			}

@@ -114,6 +114,46 @@ func TestAPacerGivesUpWhenTheCallsDeadlineHasPassed(t *testing.T) {
 	}
 }
 
+// TestAPacerGivesUpAtOnceWhenTheWaitCannotFitBeforeTheDeadline: a wait that ends
+// after the call's deadline would leave the guest only the sliver after it to answer
+// in, and the host kills a guest that overruns. So it returns the deadline error
+// without sleeping, and without marking a call that never happened.
+func TestAPacerGivesUpAtOnceWhenTheWaitCannotFitBeforeTheDeadline(t *testing.T) {
+	var slept []time.Duration
+	p := NewPacer(time.Hour)
+	p.sleep = func(d time.Duration) { slept = append(slept, d) }
+
+	if err := p.Wait(context.Background()); err != nil {
+		t.Fatalf("first Wait: %v", err)
+	}
+	last := p.last
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	err := p.Wait(ctx)
+	if err != context.DeadlineExceeded {
+		t.Fatalf("Wait with a minute left and an hour owed = %v, want context.DeadlineExceeded", err)
+	}
+	if len(slept) != 0 {
+		t.Fatalf("the pacer slept %v before giving up on a wait that could not fit", slept)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("giving up took %v, want it at once", took)
+	}
+	if !p.last.Equal(last) {
+		t.Fatal("a wait that gave up moved the previous-call mark")
+	}
+
+	// The next call still owes the original spacing.
+	if err := p.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if len(slept) != 1 || slept[0] < 59*time.Minute {
+		t.Fatalf("the next call waited %v, want nearly the whole original hour", slept)
+	}
+}
+
 // TestAPacedHostReadsTheOperatorsIntervalOnEveryCall: a settings save is not a
 // plugin rebuild from inside the sandbox, so a host that read RateLimitMillis once
 // at construction would honour a number the Admin has since changed.
