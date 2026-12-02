@@ -6,6 +6,13 @@
 # Writes <out-dir>/obelo_<version>_<goos>_<goarch>.tar.gz holding obelo, LICENSE and
 # README.md. Run from the repository root. <version> has no leading "v".
 #
+# For goos=darwin the archive also holds ffmpeg, ffprobe, FFMPEG-LICENSE.txt,
+# FFMPEG-VERSIONS.txt and FFMPEG-SOURCE.txt. PACKAGE_FFMPEG_DARWIN_DIR must name a
+# directory with the Martin Riedl macOS arm64 9.0.2 inputs pinned in release.yml
+# (martin-riedl-9.0.2-macos-arm64-{ffmpeg.zip,ffprobe.zip,versions.txt} and
+# ffmpeg-9.0.2.tar.xz); the script fails without them. obelo, ffmpeg and ffprobe are
+# then passed to scripts/sign-darwin.sh together.
+#
 # For goos=windows the archive is a .zip holding obelo.exe, LICENSE, README.md and the
 # ffmpeg bundle (ffmpeg.exe, ffprobe.exe, FFMPEG-LICENSE.txt, FFMPEG-SOURCE.txt).
 # PACKAGE_FFMPEG_ZIP must name the BtbN win64 gpl zip (pinned in release.yml); the
@@ -35,6 +42,20 @@ if [ "$goos" = windows ]; then
   fi
   PACKAGE_FFMPEG_ZIP=$(cd "$(dirname "$PACKAGE_FFMPEG_ZIP")" && pwd)/$(basename "$PACKAGE_FFMPEG_ZIP")
   bin_name=obelo.exe
+elif [ "$goos" = darwin ]; then
+  if [ -z "${PACKAGE_FFMPEG_DARWIN_DIR:-}" ] || [ ! -d "$PACKAGE_FFMPEG_DARWIN_DIR" ]; then
+    echo "package-release: darwin needs PACKAGE_FFMPEG_DARWIN_DIR set to the ffmpeg macOS inputs directory" >&2
+    exit 2
+  fi
+  PACKAGE_FFMPEG_DARWIN_DIR=$(cd "$PACKAGE_FFMPEG_DARWIN_DIR" && pwd)
+  for f in martin-riedl-9.0.2-macos-arm64-ffmpeg.zip martin-riedl-9.0.2-macos-arm64-ffprobe.zip \
+           martin-riedl-9.0.2-macos-arm64-versions.txt ffmpeg-9.0.2.tar.xz; do
+    if [ ! -f "$PACKAGE_FFMPEG_DARWIN_DIR/$f" ]; then
+      echo "package-release: darwin: $PACKAGE_FFMPEG_DARWIN_DIR is missing $f" >&2
+      exit 2
+    fi
+  done
+  bin_name=obelo
 else
   bin_name=obelo
 fi
@@ -56,11 +77,36 @@ make go-build \
   BIN="$stage/$name/$bin_name" \
   GOBUILD_ENV="CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch"
 
-if [ "$goos" = darwin ]; then
-  scripts/sign-darwin.sh "$stage/$name/obelo"
-fi
-
 cp LICENSE README.md "$stage/$name/"
+
+if [ "$goos" = darwin ]; then
+  d=$PACKAGE_FFMPEG_DARWIN_DIR
+  unzip -j -q "$d/martin-riedl-9.0.2-macos-arm64-ffmpeg.zip" ffmpeg -d "$stage/$name"
+  unzip -j -q "$d/martin-riedl-9.0.2-macos-arm64-ffprobe.zip" ffprobe -d "$stage/$name"
+  chmod 755 "$stage/$name/ffmpeg" "$stage/$name/ffprobe"
+  tar -xJOf "$d/ffmpeg-9.0.2.tar.xz" ffmpeg-9.0.2/COPYING.GPLv3 > "$stage/$name/FFMPEG-LICENSE.txt"
+  cp "$d/martin-riedl-9.0.2-macos-arm64-versions.txt" "$stage/$name/FFMPEG-VERSIONS.txt"
+  cat > "$stage/$name/FFMPEG-SOURCE.txt" <<'SRC'
+ffmpeg and ffprobe in this archive are unmodified FFmpeg 9.0.2 builds (macOS arm64,
+static, GPL v3: --enable-gpl --enable-version3) made by Martin Riedl's build server.
+FFmpeg is licensed under the GPL; the license text is in FFMPEG-LICENSE.txt. Obelo
+runs them as separate programs. The libraries linked in, with their versions, are
+listed in FFMPEG-VERSIONS.txt. If this archive was signed, ffmpeg and ffprobe carry
+Obelo's signature instead of the builder's; the code is otherwise unchanged.
+
+Corresponding source:
+  Build               https://ffmpeg.martin-riedl.de/info/detail/macos/arm64/1789931890_9.0.2
+  FFmpeg 9.0.2        https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+  Build script        https://git.martin-riedl.de/ffmpeg/build-script
+                      commit 6a611e19870e197bc37c6e4c7fccddebd3715466 (Apache-2.0),
+                      which pins every library listed in FFMPEG-VERSIONS.txt
+
+The original build zips, the FFmpeg source tarball and a snapshot of the build script
+are also attached to the project release "ci-ffmpeg-9.0.2-macos-arm64":
+  https://github.com/goozakdev/obelo-server/releases/tag/ci-ffmpeg-9.0.2-macos-arm64
+SRC
+  scripts/sign-darwin.sh "$stage/$name/obelo" "$stage/$name/ffmpeg" "$stage/$name/ffprobe"
+fi
 
 if [ "$goos" = windows ]; then
   # The zip's single top folder is named after the BtbN release; read it rather than

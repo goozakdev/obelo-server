@@ -1,16 +1,18 @@
 #!/bin/sh
-# Sign and notarize the darwin release binary with rcodesign (docs/releasing.md).
+# Sign and notarize the darwin release binaries with rcodesign (docs/releasing.md).
 #
-#   usage: scripts/sign-darwin.sh <binary>
+#   usage: scripts/sign-darwin.sh <binary>...
 #
-# Called by scripts/package-release.sh for goos=darwin. ALL FIVE of these are set or
+# Called by scripts/package-release.sh for goos=darwin with obelo, ffmpeg and ffprobe.
+# Every binary is signed (replacing any signature it already carries), then all of them
+# go to Apple in ONE notarization submission. ALL FIVE of these are set or
 # NONE are:
 #   OBELO_APPLE_P12_BASE64         Developer ID Application certificate + key, .p12, base64
 #   OBELO_APPLE_P12_PASSWORD       the .p12 password
 #   OBELO_APPLE_API_KEY_P8_BASE64  App Store Connect API key (.p8), base64
 #   OBELO_APPLE_API_KEY_ID         that key's ID
 #   OBELO_APPLE_API_ISSUER_ID      the App Store Connect issuer ID
-# None: the binary is left unsigned and this exits 0. Some: it exits non-zero naming
+# None: the binaries are left as they are and this exits 0. Some: it exits non-zero naming
 # the missing ones. Secrets go to 0600 files in a temp directory removed on exit, and
 # are never echoed. The p12 password and key material are passed by file, not argv.
 #
@@ -22,11 +24,10 @@
 # a bare Mach-O binary cannot carry a ticket, so Gatekeeper checks online on first run.
 set -eu
 
-if [ $# -ne 1 ]; then
-  echo "usage: $0 <binary>" >&2
+if [ $# -lt 1 ]; then
+  echo "usage: $0 <binary>..." >&2
   exit 2
 fi
-bin=$1
 
 missing=
 set_count=0
@@ -41,7 +42,7 @@ for v in OBELO_APPLE_P12_BASE64 OBELO_APPLE_P12_PASSWORD OBELO_APPLE_API_KEY_P8_
 done
 
 if [ "$set_count" -eq 0 ]; then
-  echo "no Apple signing secrets: darwin binary left unsigned"
+  echo "no Apple signing secrets: darwin binaries left as they are"
   exit 0
 fi
 if [ "$set_count" -ne 5 ]; then
@@ -70,15 +71,17 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 strict=--for-notarization
 [ -z "${OBELO_APPLE_SKIP_NOTARIZE:-}" ] || strict=
 
-"$rcodesign" sign \
-  --p12-file "$tmp/cert.p12" \
-  --p12-password-file "$tmp/p12.pass" \
-  --code-signature-flags runtime \
-  $strict \
-  "$bin"
+for bin in "$@"; do
+  "$rcodesign" sign \
+    --p12-file "$tmp/cert.p12" \
+    --p12-password-file "$tmp/p12.pass" \
+    --code-signature-flags runtime \
+    $strict \
+    "$bin"
+done
 
 if [ -n "${OBELO_APPLE_SKIP_NOTARIZE:-}" ]; then
-  echo "ok: signed $bin; notarization skipped (OBELO_APPLE_SKIP_NOTARIZE)"
+  echo "ok: signed $*; notarization skipped (OBELO_APPLE_SKIP_NOTARIZE)"
   exit 0
 fi
 
@@ -86,9 +89,12 @@ fi
 "$rcodesign" encode-app-store-connect-api-key \
   -o "$tmp/api-key.json" "$OBELO_APPLE_API_ISSUER_ID" "$OBELO_APPLE_API_KEY_ID" "$tmp/key.p8"
 # Apple's notary service takes a .zip, .dmg or .pkg, never a bare Mach-O (rcodesign
-# says "do not know how to notarize" one). The zip only carries the binary to
-# Apple: nothing is stapled, so the signed binary itself is what ships.
+# says "do not know how to notarize" one). The zip only carries the binaries to
+# Apple: nothing is stapled, so the signed binaries themselves are what ships.
+# Binaries are zipped by base name, so they must share a directory.
 command -v zip >/dev/null 2>&1 || { echo "ERROR: zip is needed to submit for notarization" >&2; exit 1; }
-( cd "$(dirname "$bin")" && zip -q "$tmp/notarize.zip" "$(basename "$bin")" )
+for bin in "$@"; do
+  ( cd "$(dirname "$bin")" && zip -q "$tmp/notarize.zip" "$(basename "$bin")" )
+done
 "$rcodesign" notary-submit --api-key-file "$tmp/api-key.json" --wait "$tmp/notarize.zip"
-echo "ok: signed and notarized $bin"
+echo "ok: signed and notarized $*"

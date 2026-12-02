@@ -1,6 +1,6 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
-// useBundledTools is a no-op off Windows: only the Windows release zip bundles ffmpeg.
+// useBundledTools is a no-op off Windows and macOS: only those release archives bundle ffmpeg.
 func useBundledTools() {}

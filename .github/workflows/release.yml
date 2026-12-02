@@ -35,6 +35,17 @@ jobs:
       # the project's ci-ffmpeg-n9.0.2-win64 release (shared with windows.yml).
       FFMPEG_WIN_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-n9.0.2-win64/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
       FFMPEG_WIN_SHA256: a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278
+      # ffmpeg bundled in the darwin/arm64 archive: Martin Riedl macOS arm64 9.0.2
+      # (build 1789931890_9.0.2), mirrored unmodified to the project's
+      # ci-ffmpeg-9.0.2-macos-arm64 release together with the FFmpeg source tarball.
+      FFMPEG_MAC_FFMPEG_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/martin-riedl-9.0.2-macos-arm64-ffmpeg.zip
+      FFMPEG_MAC_FFMPEG_SHA256: c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924
+      FFMPEG_MAC_FFPROBE_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/martin-riedl-9.0.2-macos-arm64-ffprobe.zip
+      FFMPEG_MAC_FFPROBE_SHA256: fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6
+      FFMPEG_MAC_VERSIONS_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/martin-riedl-9.0.2-macos-arm64-versions.txt
+      FFMPEG_MAC_VERSIONS_SHA256: fc92572e752e09b20e7ff28d64fb7096f7bc1a0d589b2e40f17ac91b7fd0ca61
+      FFMPEG_MAC_SOURCE_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/ffmpeg-9.0.2.tar.xz
+      FFMPEG_MAC_SOURCE_SHA256: 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
       OBELO_APPLE_P12_BASE64: ${{ secrets.OBELO_APPLE_P12_BASE64 }}
       OBELO_APPLE_P12_PASSWORD: ${{ secrets.OBELO_APPLE_P12_PASSWORD }}
       OBELO_APPLE_API_KEY_P8_BASE64: ${{ secrets.OBELO_APPLE_API_KEY_P8_BASE64 }}
@@ -89,6 +100,23 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/ffmpeg-win.zip" "$FFMPEG_WIN_URL"
           echo "$FFMPEG_WIN_SHA256  $RUNNER_TEMP/ffmpeg-win.zip" | sha256sum -c -
           echo "PACKAGE_FFMPEG_ZIP=$RUNNER_TEMP/ffmpeg-win.zip" >> "$GITHUB_ENV"
+
+      - name: ffmpeg (macOS bundle)
+        run: |
+          d="$RUNNER_TEMP/ffmpeg-mac"
+          mkdir -p "$d"
+          cd "$d"
+          curl -fsSL -o martin-riedl-9.0.2-macos-arm64-ffmpeg.zip "$FFMPEG_MAC_FFMPEG_URL"
+          curl -fsSL -o martin-riedl-9.0.2-macos-arm64-ffprobe.zip "$FFMPEG_MAC_FFPROBE_URL"
+          curl -fsSL -o martin-riedl-9.0.2-macos-arm64-versions.txt "$FFMPEG_MAC_VERSIONS_URL"
+          curl -fsSL -o ffmpeg-9.0.2.tar.xz "$FFMPEG_MAC_SOURCE_URL"
+          {
+            echo "$FFMPEG_MAC_FFMPEG_SHA256  martin-riedl-9.0.2-macos-arm64-ffmpeg.zip"
+            echo "$FFMPEG_MAC_FFPROBE_SHA256  martin-riedl-9.0.2-macos-arm64-ffprobe.zip"
+            echo "$FFMPEG_MAC_VERSIONS_SHA256  martin-riedl-9.0.2-macos-arm64-versions.txt"
+            echo "$FFMPEG_MAC_SOURCE_SHA256  ffmpeg-9.0.2.tar.xz"
+          } | sha256sum -c -
+          echo "PACKAGE_FFMPEG_DARWIN_DIR=$d" >> "$GITHUB_ENV"
 
       # Plugins and the web bundle do not depend on the target, so the first archive
       # builds them and the others reuse them.
