@@ -1,38 +1,38 @@
 {
   "anidb": {
-    "version": "1.0.21",
-    "hash": "8a235ba3598d41d08771d09e2a155dfeab2c0d5fbf11a2a6c73987e25c7e218f"
+    "version": "1.0.22",
+    "hash": "9f214080dc3d76b8ed5dd4f71d0f794df5db71d88d740a855b9be328d1793f9d"
   },
   "fanarttv": {
-    "version": "1.0.21",
-    "hash": "30ce0e7f5858e92f9bb95b4a17b6d65eb6e547b302284355e5013b69b40af416"
+    "version": "1.0.22",
+    "hash": "26f2451093870848cd9c88e383f3ef1d61c70d8a5ac102dda9955dac519f7b07"
   },
   "musicbrainz": {
-    "version": "1.1.20",
-    "hash": "ec3e18d62e5b4eda5d8f654f5211a817d4c642893e15a21968fba0af96c21702"
+    "version": "1.1.21",
+    "hash": "15432a7594e9ee3ba974030a102190599c7601dd841a3a515122a42a9ebaed8f"
   },
   "oidc": {
-    "version": "1.0.17",
-    "hash": "f6d4df4c9887a328ee6c18178eac944870b0f3032331c4c8339dea701c4c7ed3"
+    "version": "1.0.18",
+    "hash": "3dfe06f69a1673d7613c64ddf90618d553ce56d70bb78e90299172ae772ab357"
   },
   "omdb": {
-    "version": "1.0.20",
-    "hash": "c353cc47ca86a42d3e33328ad91c47aa71cd7413ce6a37853d63e3cd0c56fc68"
+    "version": "1.0.21",
+    "hash": "d9bbab9d4accb7145ba66e770b85251e9000d1efab76763507810d5a54a84bee"
   },
   "opensubtitles": {
-    "version": "1.0.20",
-    "hash": "eca9310e7a8a95f4c629b567cef2b5284acbdc96a9de5d32c026ed2dbca2e126"
+    "version": "1.0.21",
+    "hash": "875f60a402d4835df758e1ce6b6ceb6f8c6e8a901c2814cd5002a4764cddaec5"
   },
   "theaudiodb": {
-    "version": "1.0.20",
-    "hash": "09edb21c7503e18d54d07c03d328ca66fc90841a2ae3caf51095d6123340d70d"
+    "version": "1.0.21",
+    "hash": "acac27eea354427e8eaff56311d464f0eb1642d490cd90a13fe175ad7d5e08ec"
   },
   "thetvdb": {
-    "version": "1.0.20",
-    "hash": "61c8c1e76c72c537dfad4ac026a24f9d4ce29c8825cae19a969acd95d51a479b"
+    "version": "1.0.21",
+    "hash": "a368e0a71679af861f8f9d3cb3169b2ba70f64ef30c654b9d73f98c43aece003"
   },
   "tmdb": {
-    "version": "1.0.20",
-    "hash": "b1b11f03e50be9547f817f837d10acc7fcefc80627bc2a28b0e4e526805dc0d2"
+    "version": "1.0.21",
+    "hash": "5a5313bf72e06ac678d35457cec86bfad54843e5a2ac0b34f7154adc656de7a1"
   }
 }
