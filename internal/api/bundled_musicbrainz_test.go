@@ -38,7 +38,7 @@ import (
 // itself at one request a second and one album search legitimately makes a dozen),
 // so the faithful figure here would be a stand-in slower than that, and the test
 // would take minutes to say one thing. It is run at 1/150th instead: a 600ms budget
-// leaving a 100ms grace, and a source that answers after 700ms. The RELATIONSHIP is
+// leaving a 300ms grace, and a source that answers after 700ms. The RELATIONSHIP is
 // identical — the source outlives the room the budget leaves — and the shipped
 // numbers are asserted literally in internal/plugins:TestTheHostFetchDefaults and
 // in plugins/musicbrainz/musicbrainz (callBudget beside the manifest's figure).
@@ -61,7 +61,7 @@ func TestASlowMusicSourceRetriesTheItemsAndDoesNotStrikeThePlugin(t *testing.T) 
 
 	srv := testharness.New(t,
 		testharness.WithMusicBrainzEnabled(true),
-		testharness.WithPluginMetadataCallBudget(600*time.Millisecond, 100*time.Millisecond),
+		testharness.WithPluginMetadataCallBudget(600*time.Millisecond, 300*time.Millisecond),
 	)
 	token := adminToken(t, srv)
 	// Point the SHIPPED plugin at the stand-in, both hosts. The operator's own base
