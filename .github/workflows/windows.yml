@@ -10,9 +10,9 @@ name: windows
 
 env:
   # BtbN win64 gpl n9.0.2, the same major as check.yml's Linux pin.
-  # TODO: mirror this to the project's own release (like ci-ffmpeg-n9.0.2 in check.yml)
-  # and repoint the URL, because BtbN prunes dated autobuilds and this link will 404.
-  FFMPEG_WIN_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
+  # Project mirror (release ci-ffmpeg-n9.0.2-win64), shared with release.yml, because
+  # BtbN prunes dated autobuilds. The zip is the unmodified BtbN file (same sha256).
+  FFMPEG_WIN_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-n9.0.2-win64/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
   FFMPEG_WIN_SHA256: a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278
 
 on:

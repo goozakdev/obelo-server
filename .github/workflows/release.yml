@@ -31,6 +31,10 @@ jobs:
       # config key and refuses unknown ones (RCODESIGN_SHA256 broke v0.99.2).
       CODESIGN_TOOL_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
       CODESIGN_TOOL_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+      # ffmpeg bundled in the Windows zip: BtbN win64 gpl n9.0.2, mirrored unmodified to
+      # the project's ci-ffmpeg-n9.0.2-win64 release (shared with windows.yml).
+      FFMPEG_WIN_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-n9.0.2-win64/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
+      FFMPEG_WIN_SHA256: a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278
       OBELO_APPLE_P12_BASE64: ${{ secrets.OBELO_APPLE_P12_BASE64 }}
       OBELO_APPLE_P12_PASSWORD: ${{ secrets.OBELO_APPLE_P12_PASSWORD }}
       OBELO_APPLE_API_KEY_P8_BASE64: ${{ secrets.OBELO_APPLE_API_KEY_P8_BASE64 }}
@@ -80,17 +84,23 @@ jobs:
           test -x "$bin"
           echo "RCODESIGN=$bin" >> "$GITHUB_ENV"
 
+      - name: ffmpeg (Windows bundle)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ffmpeg-win.zip" "$FFMPEG_WIN_URL"
+          echo "$FFMPEG_WIN_SHA256  $RUNNER_TEMP/ffmpeg-win.zip" | sha256sum -c -
+          echo "PACKAGE_FFMPEG_ZIP=$RUNNER_TEMP/ffmpeg-win.zip" >> "$GITHUB_ENV"
+
       # Plugins and the web bundle do not depend on the target, so the first archive
-      # builds them and the other two reuse them.
+      # builds them and the others reuse them.
       - name: Archives
         run: |
           set -eu
-          for target in linux/amd64 linux/arm64 darwin/arm64; do
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
             scripts/package-release.sh "$RELEASE_VERSION" "${target%/*}" "${target#*/}" dist
             export PACKAGE_SKIP_PREBUILD=1
           done
           cd dist
-          sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS
+          sha256sum ./*.tar.gz ./*.zip | sed 's# \./# #' > SHA256SUMS
           cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
@@ -104,5 +114,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
             --generate-notes --verify-tag
