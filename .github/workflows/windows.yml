@@ -3,9 +3,8 @@
 # Windows, or on the BtbN ffmpeg download below, which can 404 (windows-build bucket
 # DECISIONS.md). Runs on every push to main and every pull request.
 #
-# vet and build are blocking. The go test steps are non-blocking (`continue-on-error`)
-# until .claude/scratch/load-timing-flakes closes; making them blocking is that bucket's
-# exit criterion.
+# Every step is blocking. The go test steps were non-blocking until the load/timing flakes
+# were fixed (.claude/scratch/_closed/load-timing-flakes).
 
 name: windows
 
@@ -26,16 +25,10 @@ jobs:
   # The suite on native Windows (branch fix/windows-portability made it portable; see
   # .claude/scratch/windows-build). Docker stays the supported way to run the server
   # (ADR-0006); this job keeps the code from regressing on Windows.
-  #
-  # vet and build are blocking. The go test steps are `continue-on-error: true` because
-  # five tests are load/timing flakes on a slow Windows machine (Defender scanning, a
-  # shared runner): see .claude/scratch/load-timing-flakes. Making these steps blocking
-  # (delete the two `continue-on-error` lines) is that bucket's exit criterion.
   windows:
     runs-on: windows-latest
     # internal/api alone took ~20 minutes on a Windows VM. Must exceed the step timeouts
     # (60m + 30m for the two go test steps) plus ~15m of setup: 60 + 30 + 15 = 105, so 120.
-    # continue-on-error does not cover a job timeout.
     timeout-minutes: 120
     steps:
       # windows-latest ships Git with core.autocrlf=true, so checkout would write CRLF and
@@ -94,12 +87,9 @@ jobs:
         run: go build ./...
 
       # The package list is `make -s -n test-go`'s. -count=1 so nothing is a cached PASS.
-      # Non-blocking until the flake bucket closes (see the job comment).
       - name: go test
-        continue-on-error: true
         run: go test -count=1 -timeout 60m ./... ./pluginapi/... ./pluginsdk/... ./plugins/anidb/... ./plugins/fanarttv/... ./plugins/musicbrainz/... ./plugins/oidc/... ./plugins/omdb/... ./plugins/opensubtitles/... ./plugins/theaudiodb/... ./plugins/thetvdb/... ./plugins/tmdb/...
 
       # The variant the Docker image ships (ADR-0043): only the packages that differ.
       - name: go test (tailscale tag)
-        continue-on-error: true
         run: go test -count=1 -timeout 30m -tags=tailscale ./cmd/obelo/ ./internal/tailnet/
