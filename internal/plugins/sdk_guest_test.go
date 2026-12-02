@@ -441,17 +441,22 @@ func TestAGuestThatIgnoresCtxIsStillCappedAtItsCallDeadline(t *testing.T) {
 // is kept.
 func TestASDKBuiltGuestAnswersUnavailableInsteadOfBeingKilledByItsOwnPacing(t *testing.T) {
 	plugins.Parallel(t)
-	// Bigger than DefaultFetchGrace (1 s): a budget that left no fetch window at
-	// all would fail the FIRST Lookup for a reason that has nothing to do with
-	// pacing.
-	const budget = 1300 * time.Millisecond
+	// Bigger than DefaultFetchGrace (1 s) by a margin a starved host cannot eat: the
+	// fetch window is budget minus that grace (1.5 s here). A budget that left no
+	// window at all would fail the FIRST Lookup for a reason that has nothing to do
+	// with pacing, and a few hundred ms of window was not enough either, because a
+	// plugin's first guest call alone can take that long on a CPU-starved VM.
+	const budget = 2500 * time.Millisecond
 	// A ctx-timed-out Wait never marks the pacer's last-fetch time (Pacer.Wait
-	// returns before that line), so each failed attempt below still leaves the
-	// NEXT one racing against the first call's timestamp — and real time keeps
-	// passing while this loop runs. The interval has to clear everything four
-	// attempts at roughly one call-window apiece could burn through, or a later
-	// attempt's wait would already be satisfied by elapsed wall time alone and it
-	// would answer matched rather than unavailable.
+	// returns before that line), so every failed attempt below is still measured
+	// against the FIRST call's timestamp, and real time keeps passing while this
+	// loop runs. Since 5d3df5b the Pacer gives up at once when the wait cannot fit
+	// the ctx deadline, so each attempt burns almost nothing; what must hold is that
+	// rateLimit minus the wall time elapsed since the seeding call still exceeds the
+	// time left in the budget (at most 2.5 s) at every attempt, or that attempt's
+	// wait would be satisfied by elapsed time alone and it would answer matched
+	// rather than unavailable. 8 s leaves about 5.5 s of slack beyond the budget for
+	// the whole loop, which is ample, so it is unchanged.
 	const rateLimit = 8 * time.Second
 
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
