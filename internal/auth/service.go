@@ -106,6 +106,7 @@ type Store interface {
 	CountLocalPasswordAdmins() (int, error)
 	DeleteUserKeepingAnAdmin(userID string) error
 	DeleteSessionsForUser(userID string) error
+	SetPasswordEndingOtherSessions(userID, passwordHash, keepTokenHash string, keepStreamSessions []string) error
 }
 
 // Common service errors, mapped to HTTP envelopes by the api layer. They are
@@ -648,6 +649,51 @@ func (s *Service) SetPassword(ctx context.Context, id, password string) error {
 		return err
 	}
 	if err := s.store.SetUserPassword(id, hash); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+// ErrNoLocalPassword: the User holds no Local password to change (an External-only
+// User); setting a first one is not a self-service act.
+var ErrNoLocalPassword = errors.New("auth: user has no local password")
+
+// ChangeOwnPassword sets userID's Local password to newPassword once current
+// proves it, then ends every session the User holds except the one making the
+// request (session, its raw bearer token) and the stream tokens of the Playback
+// sessions in keepStreamSessions (the caller Device's). The password and the
+// revocations commit together or not at all. The proof goes through CheckReauth, so
+// a wrong one is ErrReauthRequired and charged against the login limiter. A
+// `remote` User is ErrForbidden; a User with no Local password is
+// ErrNoLocalPassword; an empty newPassword is ErrInvalidUser.
+func (s *Service) ChangeOwnPassword(ctx context.Context, userID, session string, keepStreamSessions []string, current, newPassword, clientIP string) error {
+	user, err := s.store.UserByID(userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if user.Role == RoleRemote {
+		return ErrForbidden
+	}
+	if user.PasswordHash == "" {
+		return ErrNoLocalPassword
+	}
+	if newPassword == "" {
+		return ErrInvalidUser
+	}
+	if err := s.CheckReauth(ctx, userID, session, Reauth{LocalPassword: current}, clientIP); err != nil {
+		return err
+	}
+	hash, err := HashPasswordContext(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SetPasswordEndingOtherSessions(userID, hash, hashToken(session), keepStreamSessions); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ErrUserNotFound
 		}

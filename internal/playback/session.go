@@ -872,6 +872,21 @@ func (m *Manager) Get(id string) (Session, bool) {
 	return s, ok
 }
 
+// SessionIDsForDevice lists the live sessions userID's Device deviceID owns. It
+// is how a credential keyed only by session id (a stream token) is tied back to
+// the Device that is playing.
+func (m *Manager) SessionIDsForDevice(userID, deviceID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ids []string
+	for id, s := range m.sessions {
+		if s.UserID == userID && s.DeviceID == deviceID {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // Touch refreshes a session's LastSeen timestamp, the keepalive signal. Issue 08
 // calls this from progress reporting; exposed now so the seam exists. It is a
 // no-op for an unknown id.

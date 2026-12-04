@@ -26,6 +26,7 @@ const api = vi.hoisted(() => ({
   reauthPassword: vi.fn(),
   startReauth: vi.fn(),
   completeReauth: vi.fn(),
+  changePassword: vi.fn(),
 }));
 
 vi.mock("../api/client", async () => {
@@ -40,6 +41,7 @@ vi.mock("../api/client", async () => {
       reauthPassword: (...a: unknown[]) => api.reauthPassword(...a),
       startReauthRedirect: (...a: unknown[]) => api.startReauth(...a),
       completeReauthRedirect: (...a: unknown[]) => api.completeReauth(...a),
+      changeOwnPassword: (...a: unknown[]) => api.changePassword(...a),
     },
   };
 });
@@ -462,5 +464,57 @@ describe("confirming when sessionStorage is unavailable (R06-12)", () => {
     // (200s); the check must be timed from it.
     expect(delays.some((d) => d > 1000 && d <= 2000)).toBe(true);
     expect(delays.some((d) => d > 100_000)).toBe(false);
+  });
+});
+
+describe("the profile's change-password form", () => {
+  async function fill(user: ReturnType<typeof userEvent.setup>, current: string, next: string, confirm: string) {
+    await user.type(await screen.findByTestId("profile-change-current"), current);
+    await user.type(screen.getByTestId("profile-change-new"), next);
+    await user.type(screen.getByTestId("profile-change-confirm"), confirm);
+    await user.click(screen.getByTestId("profile-change-submit"));
+  }
+
+  it("is not shown to a User with no Local password", async () => {
+    api.list.mockResolvedValue({ ...view, hasPassword: false });
+    renderWithAuth(<ProfileScreen />);
+    await screen.findByTestId("profile-identity-directory");
+    expect(screen.queryByTestId("profile-change-form")).toBeNull();
+  });
+
+  it("sends the current and new password and says it changed", async () => {
+    api.list.mockResolvedValue(view);
+    api.changePassword.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderWithAuth(<ProfileScreen />);
+
+    await fill(user, "old-pw", "new-pw", "new-pw");
+
+    await waitFor(() => expect(api.changePassword).toHaveBeenCalledWith("old-pw", "new-pw"));
+    expect(await screen.findByTestId("profile-change-done")).toBeInTheDocument();
+    expect(screen.getByTestId("profile-change-current")).toHaveValue("");
+  });
+
+  it("shows the server's answer to a wrong current password", async () => {
+    api.list.mockResolvedValue(view);
+    api.changePassword.mockRejectedValue(new ApiError(403, "REAUTH_REQUIRED", "Confirm it is you first."));
+    const user = userEvent.setup();
+    renderWithAuth(<ProfileScreen />);
+
+    await fill(user, "wrong", "new-pw", "new-pw");
+
+    expect(await screen.findByTestId("profile-change-error")).toHaveTextContent("Confirm it is you first.");
+    expect(screen.queryByTestId("profile-change-done")).toBeNull();
+  });
+
+  it("does not send when the new password and its confirmation differ", async () => {
+    api.list.mockResolvedValue(view);
+    const user = userEvent.setup();
+    renderWithAuth(<ProfileScreen />);
+
+    await fill(user, "old-pw", "new-pw", "other-pw");
+
+    expect(await screen.findByTestId("profile-change-error")).toHaveTextContent(/match/i);
+    expect(api.changePassword).not.toHaveBeenCalled();
   });
 });
