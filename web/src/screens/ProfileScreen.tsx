@@ -480,7 +480,7 @@ function ChangePasswordForm() {
   }
 
   return (
-    <section className="card" data-testid="profile-change-form">
+    <section className="card profile-change-card" data-testid="profile-change-form">
       <h3 className="card-title">Change password</h3>
       <form className="profile-attach-form" onSubmit={onSubmit}>
         {error && (
