@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goozakdev/obelo-server/internal/safefetch"
 	"github.com/goozakdev/obelo-server/internal/store"
 	pluginapi "github.com/goozakdev/obelo-server/pluginapi/v1"
 )
@@ -114,6 +115,27 @@ type Store interface {
 // personProfileRole is the entity_artwork role a cast headshot is stored + served
 // under (the only person image role in this slice — a person has no poster/backdrop).
 const personProfileRole = "profile"
+
+// knownArtworkRole reports whether role is in the fixed set a provider's ArtworkRef
+// may carry (the same set the pick endpoints accept). A role comes out of a
+// Plugin's mouth and ends up inside a cache file name, so anything outside the set
+// is dropped before the image is even fetched.
+func knownArtworkRole(role string) bool {
+	switch role {
+	case "poster", "background", "cover", "logo":
+		return true
+	default:
+		return false
+	}
+}
+
+// singleElement reports whether name is one plain file name: not empty, not
+// absolute, no separator, no ".." walk. Everything the artwork cache creates,
+// removes or serves is a single element directly under cacheDir; a name that is
+// not one was built from something that was not ours to build from.
+func singleElement(name string) bool {
+	return name != "" && filepath.IsLocal(name) && !strings.ContainsAny(name, `/\`)
+}
 
 // Mode selects how much a pass re-enriches, mirroring the scanner's modes.
 type Mode int
@@ -1387,14 +1409,15 @@ func (s *Service) ListEntityArtworkCandidates(ctx context.Context, entityType, e
 // applies it to a leaf Title's role, Locking that role (Fix label image picker,
 // ADR-0019). A later enrich pass then keeps the hand-picked image (the role is
 // Locked); a LOCAL image for the role still wins at serve time. A failed download
-// is an error the handler surfaces. Identity/watch state are untouched.
-func (s *Service) PickTitleArtwork(ctx context.Context, titleID, role, imageURL string) error {
+// is an error the handler surfaces. Identity/watch state are untouched. typed says the
+// Admin typed imageURL by hand (see cachePickedArtwork).
+func (s *Service) PickTitleArtwork(ctx context.Context, titleID, role, imageURL string, typed bool) error {
 	if _, err := s.store.TitleForEnrichmentByID(titleID); err != nil {
 		return err // ErrNotFound flows through
 	}
-	path, ok := s.cacheArtwork(ctx, titleID, ArtworkRef{Role: role, URL: imageURL})
-	if !ok {
-		return fmt.Errorf("enrich: downloading picked artwork for %q", role)
+	path, err := s.cachePickedArtwork(ctx, titleID, role, imageURL, typed)
+	if err != nil {
+		return err
 	}
 	if err := s.store.PickTitleArtwork(titleID, role, path, uuid.NewString()); err != nil {
 		return err
@@ -1404,13 +1427,32 @@ func (s *Service) PickTitleArtwork(ctx context.Context, titleID, role, imageURL 
 	return nil
 }
 
+// cachePickedArtwork downloads the image an Admin picked. typed is the client's own
+// declaration that the Admin typed this URL by hand: only then is it the operator's
+// and not dial-checked. It is never inferred from the provider's candidates, which a
+// plugin controls, so a URL the client does not declare typed is fetched with the
+// first-hop check. ErrArtworkRefused when the policy refuses.
+func (s *Service) cachePickedArtwork(ctx context.Context, key, role, imageURL string, typed bool) (string, error) {
+	if typed {
+		ctx = WithOperatorChosenURL(ctx)
+	}
+	path, err := s.cacheArtworkErr(ctx, key, ArtworkRef{Role: role, URL: imageURL})
+	if errors.Is(err, ErrArtworkRefused) {
+		return "", err
+	}
+	if err != nil {
+		return "", fmt.Errorf("enrich: downloading picked artwork for %q", role)
+	}
+	return path, nil
+}
+
 // PickEntityArtwork is PickTitleArtwork for a browse parent (Show/Artist/Album):
 // download the chosen image, apply it to the parent's role, and Lock the role. A
 // local parent image still wins at serve time. Identity/watch state untouched.
-func (s *Service) PickEntityArtwork(ctx context.Context, entityType, entityID, role, imageURL string) error {
-	path, ok := s.cacheArtwork(ctx, entityType+"-"+entityID, ArtworkRef{Role: role, URL: imageURL})
-	if !ok {
-		return fmt.Errorf("enrich: downloading picked artwork for %q", role)
+func (s *Service) PickEntityArtwork(ctx context.Context, entityType, entityID, role, imageURL string, typed bool) error {
+	path, err := s.cachePickedArtwork(ctx, entityType+"-"+entityID, role, imageURL, typed)
+	if err != nil {
+		return err
 	}
 	if err := s.store.PickEntityArtwork(entityType, entityID, role, path, uuid.NewString()); err != nil {
 		return err
@@ -1496,6 +1538,9 @@ func (s *Service) removeReplacedUpload(replacedPath, newPath string) {
 func (s *Service) cacheAbs(p string) string {
 	if p == "" || filepath.IsAbs(p) {
 		return p
+	}
+	if !singleElement(p) {
+		return filepath.Join(s.cacheDir, ".refused") // never a file: nothing outside the cache is touched
 	}
 	return filepath.Join(s.cacheDir, p)
 }
@@ -1729,6 +1774,9 @@ func (s *Service) processLeaf(ctx context.Context, snap providerSnapshot, lw lea
 
 	var fetched []store.Artwork
 	for _, ar := range meta.Artwork {
+		if !knownArtworkRole(ar.Role) {
+			continue // not a role this server has; a Plugin's string never names a file
+		}
 		if locks[ar.Role] {
 			continue // a hand-chosen image for this role is locked
 		}
@@ -2648,6 +2696,9 @@ func (s *Service) enrichParent(ctx context.Context, snap providerSnapshot, mode 
 
 	var fetched []store.EntityArtworkRow
 	for _, ar := range meta.Artwork {
+		if !knownArtworkRole(ar.Role) {
+			continue // not a role this server has; a Plugin's string never names a file
+		}
 		if locks[ar.Role] {
 			continue // a hand-chosen image for this role is Locked
 		}
@@ -2744,8 +2795,19 @@ func (s *Service) fetchCastHeadshots(ctx context.Context, cast []Credit) {
 // so it is replaced; the "person-" prefix keeps person headshots visibly distinct
 // from Title/entity artwork in the flat cache dir. Deterministic, so a re-fetch
 // overwrites the same file in place (idempotent, like cacheArtwork's other keys).
+//
+// The ref is a Plugin's string, so every character outside [A-Za-z0-9._-] — a path
+// separator above all — is replaced too: the key must stay one file-name element.
 func personCacheKey(personRef string) string {
-	return "person-" + strings.ReplaceAll(personRef, ":", "-")
+	key := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		default:
+			return '-'
+		}
+	}, personRef)
+	return "person-" + key
 }
 
 // cacheArtwork downloads one artwork reference and writes it to the cache under a
@@ -2755,6 +2817,27 @@ func personCacheKey(personRef string) string {
 // so the stored DB path survives a data-dir move, and ok=false on any error
 // (logged, non-fatal). The serve layer re-roots it via catalog.ResolveArtworkPath.
 func (s *Service) cacheArtwork(ctx context.Context, key string, ar ArtworkRef) (string, bool) {
+	name, err := s.cacheArtworkErr(ctx, key, ar)
+	return name, err == nil
+}
+
+// errArtworkNotCached is cacheArtworkErr's answer for a failure it has already logged.
+var errArtworkNotCached = errors.New("enrich: artwork not cached")
+
+// cacheArtworkErr is cacheArtwork with the reason: ErrArtworkRefused when the address
+// policy turned the URL away, so a picker can tell the Admin so, and otherwise an error
+// that has already been logged.
+func (s *Service) cacheArtworkErr(ctx context.Context, key string, ar ArtworkRef) (string, error) {
+	// Refused before any fetch: the name below is key + role, and both can trace back
+	// to a Plugin's strings. The person headshot role is ours, beyond the fixed set.
+	if !knownArtworkRole(ar.Role) && ar.Role != personProfileRole {
+		log.Printf("obelo: enrich artwork %q (%s): unknown role, skipped", ar.Role, key)
+		return "", errArtworkNotCached
+	}
+	if !singleElement(key + "-" + ar.Role + ".x") {
+		log.Printf("obelo: enrich artwork %q (%s): key is not a plain file name, skipped", ar.Role, key)
+		return "", errArtworkNotCached
+	}
 	data, contentType, err := s.fetcher.Fetch(ctx, ar.URL)
 	if err != nil {
 		// A missing image (404) is the normal "no art for this entity" outcome —
@@ -2762,7 +2845,10 @@ func (s *Service) cacheArtwork(ctx context.Context, key string, ar ArtworkRef) (
 		if !errors.Is(err, ErrArtworkNotFound) {
 			log.Printf("obelo: enrich artwork %q (%s): fetch failed: %v", ar.Role, key, err)
 		}
-		return "", false
+		if errors.Is(err, safefetch.ErrDialRefused) || errors.Is(err, safefetch.ErrRedirectBlocked) {
+			return "", ErrArtworkRefused
+		}
+		return "", errArtworkNotCached
 	}
 	// Raster only (ADR-0026, same rule as uploads): an SVG cached here would fall
 	// through extensionFor to a raster extension and then be served with a wrong
@@ -2770,7 +2856,7 @@ func (s *Service) cacheArtwork(ctx context.Context, key string, ar ArtworkRef) (
 	// paths; this guards the mislabeled/other-provider cases.
 	if strings.HasPrefix(contentType, "image/svg") {
 		log.Printf("obelo: enrich artwork %q (%s): skipping SVG %s (raster images only)", ar.Role, key, ar.URL)
-		return "", false
+		return "", errArtworkNotCached
 	}
 	ext := extensionFor(contentType)
 	name := key + "-" + ar.Role + ext
@@ -2778,9 +2864,9 @@ func (s *Service) cacheArtwork(ctx context.Context, key string, ar ArtworkRef) (
 	// role's image never reads a half-written one.
 	if err := writeFileAtomic(filepath.Join(s.cacheDir, name), data); err != nil {
 		log.Printf("obelo: enrich artwork %q (%s): write failed: %v", ar.Role, key, err)
-		return "", false
+		return "", errArtworkNotCached
 	}
-	return name, true
+	return name, nil
 }
 
 // pruneArtworkFormats removes the other-format siblings of a cached artwork file.
@@ -2789,6 +2875,9 @@ func (s *Service) cacheArtwork(ctx context.Context, key string, ar ArtworkRef) (
 // caller has persisted the new name: pruned earlier, a failed DB write would leave
 // the row pointing at a file that no longer exists.
 func (s *Service) pruneArtworkFormats(name string) {
+	if !singleElement(name) {
+		return // a legacy absolute row, or a name that was never ours: remove nothing
+	}
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)
 	for _, other := range []string{".jpg", ".png", ".webp", ".gif"} {

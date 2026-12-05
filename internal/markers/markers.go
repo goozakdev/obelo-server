@@ -142,12 +142,20 @@ var spelledNumbers = map[string]bool{
 // articles are the leading words read past before "End Title(s)".
 var articles = map[string]bool{"the": true, "a": true, "an": true}
 
+// MaxSpans bounds the Local markers kept per File. Intro, Recap, Credits and Preview
+// need a handful; a sidecar or chapter list naming thousands is hostile or broken,
+// and every span becomes a stored row returned on each playback.
+const MaxSpans = 64
+
 // FromChapters returns the Local markers a File's chapters identify: every
 // chapter whose title Classify recognizes. A chapter named "Chapter 3" names
 // nothing and is skipped.
 func FromChapters(chapters []Chapter, durationMs int64) []Span {
 	var out []Span
 	for _, c := range chapters {
+		if len(out) >= MaxSpans {
+			break
+		}
 		kind := Classify(c.Title)
 		if kind == "" {
 			continue
@@ -173,7 +181,7 @@ func FromChapters(chapters []Chapter, durationMs int64) []Span {
 func ParseEDL(data []byte, durationMs int64) []Span {
 	var out []Span
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
+	for sc.Scan() && len(out) < MaxSpans {
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 3 {
 			continue

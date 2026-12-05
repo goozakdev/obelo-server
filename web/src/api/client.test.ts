@@ -576,3 +576,36 @@ describe("ApiClient.getStartupStatus", () => {
     await expect(client.getStartupStatus("s1")).rejects.toMatchObject({ status: 404 });
   });
 });
+
+describe("ApiClient artwork pick (the typed flag)", () => {
+  async function captureBody(
+    call: (client: ApiClient) => Promise<unknown>,
+  ): Promise<Record<string, unknown>> {
+    let body: Record<string, unknown> = {};
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      body = JSON.parse(init.body as string);
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const client = new ApiClient({ tokenStore: memoryTokenStore("t"), fetchImpl });
+    await call(client).catch(() => undefined);
+    return body;
+  }
+
+  it("sends no typed flag for a picked candidate", async () => {
+    const t = await captureBody((c) => c.pickTitleArtwork("t1", "poster", "https://p/a.jpg"));
+    expect(t).toEqual({ role: "poster", url: "https://p/a.jpg" });
+    const e = await captureBody((c) => c.pickEntityArtwork("shows", "s1", "poster", "https://p/a.jpg"));
+    expect(e).toEqual({ role: "poster", url: "https://p/a.jpg" });
+  });
+
+  it("sends typed: true only when the caller declares a hand-typed URL", async () => {
+    const t = await captureBody((c) =>
+      c.pickTitleArtwork("t1", "poster", "http://nas/a.jpg", undefined, true),
+    );
+    expect(t).toEqual({ role: "poster", url: "http://nas/a.jpg", typed: true });
+    const e = await captureBody((c) =>
+      c.pickEntityArtwork("shows", "s1", "poster", "http://nas/a.jpg", undefined, true),
+    );
+    expect(e).toEqual({ role: "poster", url: "http://nas/a.jpg", typed: true });
+  });
+});

@@ -1522,18 +1522,21 @@ export class ApiClient {
     return res.candidates ?? [];
   }
 
-  /** `PUT /api/v1/titles/{id}/artwork` `{ role, url }` (Admin) — apply a picked
-   * provider image to a leaf Title's role and Lock the role (Fix label). Local
-   * artwork still wins. Returns the updated Title detail. */
+  /** `PUT /api/v1/titles/{id}/artwork` `{ role, url, typed? }` (Admin) — apply a
+   * picked provider image to a leaf Title's role and Lock the role (Fix label). Local
+   * artwork still wins. Pass `typed` true ONLY for a URL the Admin typed by hand: the
+   * server then fetches it even on the local network; absent, the URL is guarded.
+   * Returns the updated Title detail. */
   async pickTitleArtwork(
     titleId: string,
     role: string,
     url: string,
     signal?: AbortSignal,
+    typed?: boolean,
   ): Promise<TitleDetail> {
     const res = await this.request<TitleDetailRaw>(
       `/titles/${encodeURIComponent(titleId)}/artwork`,
-      { method: "PUT", body: { role, url }, signal },
+      { method: "PUT", body: typed ? { role, url, typed: true } : { role, url }, signal },
     );
     return normalizeTitleDetail(res);
   }
@@ -1606,19 +1609,21 @@ export class ApiClient {
     return res.candidates ?? [];
   }
 
-  /** `PUT /api/v1/{shows|artists|albums}/{id}/artwork` `{ role, url }` (Admin) —
-   * apply a picked provider image to a browse parent's role and Lock the role.
-   * Local artwork still wins. Returns the updated parent detail. */
+  /** `PUT /api/v1/{shows|artists|albums}/{id}/artwork` `{ role, url, typed? }`
+   * (Admin) — apply a picked provider image to a browse parent's role and Lock the
+   * role. Local artwork still wins. `typed` is as for pickTitleArtwork. Returns the
+   * updated parent detail. */
   pickEntityArtwork(
     entityType: "shows" | "artists" | "albums",
     entityId: string,
     role: string,
     url: string,
     signal?: AbortSignal,
+    typed?: boolean,
   ): Promise<EntityEnrichmentDetail> {
     return this.request<EntityEnrichmentDetail>(
       `/${entityType}/${encodeURIComponent(entityId)}/artwork`,
-      { method: "PUT", body: { role, url }, signal },
+      { method: "PUT", body: typed ? { role, url, typed: true } : { role, url }, signal },
     );
   }
 
@@ -1656,6 +1661,21 @@ export class ApiClient {
   deleteDevice(id: string, signal?: AbortSignal): Promise<void> {
     return this.request<void>(`/devices/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      signal,
+    });
+  }
+
+  /** `POST /api/v1/auth/device/preview` (authenticated) — name the Device behind
+   * `userCode` (declared name and platform only) WITHOUT approving it, so the
+   * confirm screen can show what is about to be signed in. Same 404
+   * INVALID_USER_CODE / 429 TOO_MANY_ATTEMPTS discipline as approve. */
+  previewDeviceCode(
+    userCode: string,
+    signal?: AbortSignal,
+  ): Promise<DeviceApprovalResponse> {
+    return this.request<DeviceApprovalResponse>("/auth/device/preview", {
+      method: "POST",
+      body: { userCode },
       signal,
     });
   }

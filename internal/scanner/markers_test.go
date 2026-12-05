@@ -494,3 +494,31 @@ func TestScannerKeepsOneFolderListingAtATime(t *testing.T) {
 		t.Errorf("a folder looked up again after another was listed %d times, want twice: only the folder in hand is kept", listings[a])
 	}
 }
+
+// TestScannerSkipsAnOversizedEDL: an `.edl` past the read cap is skipped whole, so a
+// planted sidecar cannot make every scan read and store work proportional to its size.
+func TestScannerSkipsAnOversizedEDL(t *testing.T) {
+	root, video := movieFolder(t)
+	edl := filepath.Join(filepath.Dir(video), "Heat (1995).edl")
+	body := "12.5 80 0 Intro\n" + strings.Repeat("1 2 0 Intro\n", (1<<20)/12+1)
+	if err := os.WriteFile(edl, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, got := markerScan(t, root, chapterProber{}, ModeIncremental)
+	if len(got) != 0 {
+		t.Errorf("stored %d markers from an over-cap .edl, want none", len(got))
+	}
+}
+
+// TestScannerSkipsAnEDLThatIsNotARegularFile: a directory (or other non-regular
+// entry) named like the `.edl` is never read.
+func TestScannerSkipsAnEDLThatIsNotARegularFile(t *testing.T) {
+	root, video := movieFolder(t)
+	if err := os.Mkdir(filepath.Join(filepath.Dir(video), "Heat (1995).edl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, got := markerScan(t, root, chapterProber{}, ModeIncremental)
+	if len(got) != 0 {
+		t.Errorf("stored %d markers from a directory named .edl, want none", len(got))
+	}
+}

@@ -116,6 +116,18 @@ type compiled struct {
 // binary that never loads a Plugin never allocates one.
 var compilationCache = sync.OnceValue(wazero.NewCompilationCache)
 
+// guestMemoryLimitPages caps one guest's linear memory: 4096 pages of 64 KiB, 256 MiB.
+// wazero's default is 65536 pages (4 GiB), and a guest's pages are the host's own
+// memory, so an uncapped guest that grows and touches them takes the whole server
+// process down with the OOM killer — no strike, no rebuild. The stock-Go bundled
+// modules run in a few tens of MiB; 256 MiB leaves an order of magnitude of headroom
+// for a legitimate author and a bounded worst case per instance (an install probe runs
+// beside the live one). A module whose declared MINIMUM is above the cap is refused when it
+// is compiled; a declared MAXIMUM above it is clamped. One that grows past the cap is
+// told so by memory.grow (-1), which a Go or Rust runtime turns into its own
+// out-of-memory trap, a strike like any other.
+const guestMemoryLimitPages = 4096
+
 // newRuntime builds the sandbox ADR-0058 decision 4 describes and compiles wasm
 // into it: WASI instantiated and nothing inside it granted, the host module with
 // exactly the functions this slice defines, and a per-call deadline the runtime
@@ -125,7 +137,8 @@ var compilationCache = sync.OnceValue(wazero.NewCompilationCache)
 // costs roughly 78 µs per call and is bought without argument, because the call it
 // guards exists to make an HTTP request that takes 100–500 ms.
 func newRuntime(ctx context.Context, wasm []byte, host *hostFuncs) (*compiled, error) {
-	cfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithCompilationCache(compilationCache())
+	cfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithCompilationCache(compilationCache()).
+		WithMemoryLimitPages(guestMemoryLimitPages)
 	rt := wazero.NewRuntimeWithConfig(ctx, cfg)
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		_ = rt.Close(ctx)

@@ -440,7 +440,7 @@ func (h *hostFuncs) refuseInternal(ctx context.Context, hostname string) string 
 		return refusedPrivate
 	}
 	for _, a := range addrs {
-		if safefetch.IsInternalIP(a.IP) {
+		if safefetch.IsBlockedAddress(a.IP) {
 			return refusedPrivate
 		}
 	}
@@ -469,15 +469,17 @@ var errDialRefused = errors.New("plugins: dial refused: the address is one a plu
 // one being connected to. An address that does not parse as an IP (a zoned
 // link-local one, say) is refused, for the reason refuseInternal fails closed.
 //
-// The rule is safefetch.IsInternalIP's, so 100.64.0.0/10 — a tailnet's addresses —
-// stays reachable, as it is everywhere else.
+// The rule is safefetch.IsBlockedAddress's, so 100.64.0.0/10 — a tailnet's addresses —
+// 0.0.0.0/8 and 240.0.0.0/4 are refused as well, as they are on a redirect hop and
+// for an Online source's first URL. A tailnet peer is reachable only by a URL the
+// operator typed, which is exempt (exemptAddrKey).
 func checkDialedAddress(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errDialRefused
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || safefetch.IsInternalIP(ip) {
+	if ip == nil || safefetch.IsBlockedAddress(ip) {
 		return errDialRefused
 	}
 	return nil

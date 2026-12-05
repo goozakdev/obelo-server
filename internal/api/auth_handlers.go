@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goozakdev/obelo-server/internal/auth"
+	"github.com/goozakdev/obelo-server/internal/events"
 	"github.com/goozakdev/obelo-server/internal/store"
 )
 
@@ -106,6 +107,8 @@ func handleSetup(svc *auth.Service, requireClaim bool) http.HandlerFunc {
 		case errors.Is(err, auth.ErrCredentialsRequired):
 			writeError(w, http.StatusBadRequest, codeBadRequest, "username and password are required", nil)
 			return
+		case writeKDFBusy(w, err):
+			return
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, codeInternal,
 				"failed to create admin", nil)
@@ -191,6 +194,20 @@ func handleLogin(svc *auth.Service) http.HandlerFunc {
 	}
 }
 
+// writeKDFBusy answers err with the 429 login gives when it is auth.ErrKDFBusy — the
+// bounded password-hashing queue is full and nothing was derived — and reports whether
+// it did. The paths that HASH a new password (Setup, CreateUser, an admin reset) call
+// it before their generic 500, so a busy server is told to retry, not that it failed.
+func writeKDFBusy(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, auth.ErrKDFBusy) {
+		return false
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(auth.KDFBusyRetryAfter)))
+	writeError(w, http.StatusTooManyRequests, codeTooManyAttempts,
+		"the server is busy checking passwords; wait and try again", nil)
+	return true
+}
+
 // retryAfterSeconds renders d as an RFC 9110 Retry-After delay: whole seconds,
 // rounded UP because rounding down invites a retry that is still refused, and
 // never below 1 because "Retry-After: 0" reads as "go ahead now", which is the
@@ -205,7 +222,7 @@ func retryAfterSeconds(d time.Duration) int {
 
 // --- POST /auth/logout (authenticated) -------------------------------------
 
-func handleLogout(svc *auth.Service) http.HandlerFunc {
+func handleLogout(svc *auth.Service, broker *events.Broker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := identityFrom(r.Context())
 		if !ok {
@@ -215,6 +232,10 @@ func handleLogout(svc *auth.Service) http.HandlerFunc {
 		if err := svc.Logout(id.Token); err != nil {
 			writeError(w, http.StatusInternalServerError, codeInternal, "logout failed", nil)
 			return
+		}
+		// The token is gone, so the stream it opened must not outlive it (ADR-0015).
+		if broker != nil {
+			broker.CloseDevice(id.Device.ID)
 		}
 		// Clear the media cookie so the browser drops it immediately; the token is
 		// already revoked server-side above. Must run before WriteHeader.
@@ -282,7 +303,7 @@ func handleListDevices(svc *auth.Service) http.HandlerFunc {
 
 // --- DELETE /devices/{id} (authenticated; self or Admin) -------------------
 
-func handleDeleteDevice(svc *auth.Service) http.HandlerFunc {
+func handleDeleteDevice(svc *auth.Service, broker *events.Broker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := identityFrom(r.Context())
 		if !ok {
@@ -309,6 +330,10 @@ func handleDeleteDevice(svc *auth.Service) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, codeInternal,
 				"failed to delete device", nil)
 			return
+		}
+		// Its tokens went with it; so do the streams they opened.
+		if broker != nil {
+			broker.CloseDevice(deviceID)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

@@ -23,7 +23,7 @@ func TestArtworkFetcherSuccess(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	data, ct, err := HTTPArtworkFetcher{}.Fetch(context.Background(), srv.URL)
+	data, ct, err := HTTPArtworkFetcher{Exempt: exemptAt(srv)}.Fetch(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestArtworkFetcherNotFoundIsSentinel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, err := HTTPArtworkFetcher{}.Fetch(context.Background(), srv.URL)
+	_, _, err := HTTPArtworkFetcher{Exempt: exemptAt(srv)}.Fetch(context.Background(), srv.URL)
 	if !errors.Is(err, ErrArtworkNotFound) {
 		t.Fatalf("want ErrArtworkNotFound, got %v", err)
 	}
@@ -50,7 +50,7 @@ func TestArtworkFetcherOtherStatusIsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, err := HTTPArtworkFetcher{}.Fetch(context.Background(), srv.URL)
+	_, _, err := HTTPArtworkFetcher{Exempt: exemptAt(srv)}.Fetch(context.Background(), srv.URL)
 	if err == nil || errors.Is(err, ErrArtworkNotFound) {
 		t.Fatalf("want a non-sentinel error, got %v", err)
 	}
@@ -63,7 +63,7 @@ func TestArtworkFetcherOversizeIsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, err := HTTPArtworkFetcher{MaxBytes: 16}.Fetch(context.Background(), srv.URL)
+	_, _, err := HTTPArtworkFetcher{Exempt: exemptAt(srv), MaxBytes: 16}.Fetch(context.Background(), srv.URL)
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("want oversize error, got %v", err)
 	}
@@ -76,7 +76,7 @@ func TestArtworkFetcherNonImageIsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, err := HTTPArtworkFetcher{}.Fetch(context.Background(), srv.URL)
+	_, _, err := HTTPArtworkFetcher{Exempt: exemptAt(srv)}.Fetch(context.Background(), srv.URL)
 	if err == nil || !strings.Contains(err.Error(), "non-image") {
 		t.Fatalf("want non-image error, got %v", err)
 	}
@@ -113,7 +113,7 @@ func TestArtworkFetcherRefusesInwardRedirect(t *testing.T) {
 		name    string
 		fetcher HTTPArtworkFetcher
 	}{
-		{"zero value (what app.go constructs)", HTTPArtworkFetcher{}},
+		{"zero value (what app.go constructs)", HTTPArtworkFetcher{Exempt: exemptAt(srv)}},
 		{"caller-injected bare client", HTTPArtworkFetcher{HTTPClient: &http.Client{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

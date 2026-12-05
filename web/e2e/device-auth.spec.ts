@@ -132,11 +132,15 @@ test.describe("device authorization grant — the phone's half", () => {
 
     await uiLogin(page);
 
-    // Back at /link WITH the code intact, and approved without further typing.
-    // If the code had been lost in the bounce, this would be the entry form
-    // (link-screen) instead — asking the user to retype what they scanned.
-    await expect(page.getByTestId("link-approved")).toBeVisible();
+    // Back at /link WITH the code intact: prefilled, never approved by arriving.
+    // If the code had been lost in the bounce, the input would be empty instead.
+    await expect(page.getByTestId("link-screen")).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/link/${flow.userCode}$`));
+    await expect(page.getByTestId("link-code")).toHaveValue(flow.userCode);
+    await page.getByTestId("link-submit").click();
+    await expect(page.getByTestId("link-confirm")).toBeVisible();
+    await page.getByTestId("link-confirm-approve").click();
+    await expect(page.getByTestId("link-approved")).toBeVisible();
     await expect(page.getByTestId("link-approved-device")).toContainText("Living Room TV");
 
     // The TV collects a real session.
@@ -162,7 +166,7 @@ test.describe("device authorization grant — the phone's half", () => {
     await tv.dispose();
   });
 
-  test("scanning while already signed in approves with no further interaction", async ({
+  test("scanning while already signed in only prefills; approval needs the confirm", async ({
     page,
     playwright,
     baseURL,
@@ -177,7 +181,15 @@ test.describe("device authorization grant — the phone's half", () => {
 
     await page.goto(flow.verificationUriComplete);
 
-    // No login, no typing, no confirm — scan to signed-in.
+    // No login and no typing, but arriving approves nothing: the TV is still
+    // waiting until a person confirms the device and the account.
+    await expect(page.getByTestId("link-screen")).toBeVisible();
+    const waiting = await pollAsTV(tv, flow.deviceCode);
+    expect(waiting.body.error.code).toBe("AUTHORIZATION_PENDING");
+    await page.getByTestId("link-submit").click();
+    await expect(page.getByTestId("link-confirm-device")).toContainText("Living Room TV");
+    await expect(page.getByTestId("link-confirm-account")).toContainText(ADMIN_USER);
+    await page.getByTestId("link-confirm-approve").click();
     await expect(page.getByTestId("link-approved")).toBeVisible();
 
     const after = await pollUntilSession(tv, flow.deviceCode);
@@ -203,6 +215,7 @@ test.describe("device authorization grant — the phone's half", () => {
     await expect(page.getByTestId("link-screen")).toBeVisible();
     await page.getByTestId("link-code").fill(flow.userCode);
     await page.getByTestId("link-submit").click();
+    await page.getByTestId("link-confirm-approve").click();
 
     await expect(page.getByTestId("link-approved")).toBeVisible();
     const after = await pollUntilSession(tv, flow.deviceCode);
@@ -224,6 +237,7 @@ test.describe("device authorization grant — the phone's half", () => {
     const sloppy = `${flow.userCode.slice(0, 2)}-${flow.userCode.slice(2)}`.toLowerCase();
     await page.getByTestId("link-code").fill(sloppy);
     await page.getByTestId("link-submit").click();
+    await page.getByTestId("link-confirm-approve").click();
 
     await expect(page.getByTestId("link-approved")).toBeVisible();
     const after = await pollUntilSession(tv, flow.deviceCode);
@@ -237,6 +251,7 @@ test.describe("device authorization grant — the phone's half", () => {
     await expect(page.getByTestId("home-screen")).toBeVisible();
 
     await page.goto("/link/ZZZZ");
+    await page.getByTestId("link-submit").click();
 
     await expect(page.getByTestId("link-error")).toBeVisible();
     // The recovery is retyping, so the form must still be there — a dead end

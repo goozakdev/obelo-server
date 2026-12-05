@@ -115,5 +115,13 @@ func (s *Service) SetOnAccessChange(f func(userID string)) { s.onAccessChange = 
 // provider saying the identity is gone or disabled costs (ADR-0063 decision 4),
 // not merely the sessions opened through that identity.
 func (s *Service) RevokeSessions(userID string) error {
-	return s.store.DeleteSessionsForUser(userID)
+	if err := s.store.DeleteSessionsForUser(userID); err != nil {
+		return err
+	}
+	// What the revoked tokens had open (an /events stream, a Playback session) is
+	// judged again with the rest of what is live for them.
+	if s.onAccessChange != nil {
+		s.onAccessChange(userID)
+	}
+	return nil
 }

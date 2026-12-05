@@ -39,6 +39,7 @@ import (
 	"github.com/goozakdev/obelo-server/internal/playback"
 	"github.com/goozakdev/obelo-server/internal/plugins"
 	"github.com/goozakdev/obelo-server/internal/rotation"
+	"github.com/goozakdev/obelo-server/internal/safefetch"
 	"github.com/goozakdev/obelo-server/internal/scanner"
 	"github.com/goozakdev/obelo-server/internal/seekpreview"
 	"github.com/goozakdev/obelo-server/internal/server"
@@ -843,9 +844,17 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 	if provider == nil {
 		provider, enablement = metadataCatalog.BuildProvider(providerConfigFromConfig(cfg))
 	}
+	// The addresses the OPERATOR configured as fetch targets (a LAN image mirror):
+	// the only first hops the artwork fetcher and the provider-image proxy may dial
+	// into private space. Everything else a Plugin or provider names is judged at the
+	// dial (safefetch.DialGuardedClient). Filled from the same settings the provider
+	// build reads, below; the test-only exemptions the plugin host takes are the
+	// operator's here too.
+	operatorAddrs := &safefetch.OperatorAddrs{}
+	operatorAddrs.AddAddrs(o.pluginFetchesExemptAt...)
 	fetcher := o.artworkFetcher
 	if fetcher == nil {
-		fetcher = enrich.HTTPArtworkFetcher{}
+		fetcher = enrich.HTTPArtworkFetcher{Exempt: operatorAddrs}
 	}
 	if err := enrich.EnsureCacheDir(cfg.ArtworkCacheDir()); err != nil {
 		abort()
@@ -892,6 +901,21 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 	providerBuild := enrich.BuilderFor(metadataCatalog)
 	if o.providerBuilder != nil {
 		providerBuild = o.providerBuilder
+	}
+	// Every build — boot, a settings save, a per-Library snapshot — says which URLs
+	// the Admin ENTERED; those are the operator's own hosts, exempt from the
+	// first-hop check. A default the Plugin's manifest supplied is not.
+	buildProvider := providerBuild
+	providerBuild = func(cfg enrich.ProviderConfig) (enrich.MetadataProvider, enrich.Enablement) {
+		for _, e := range cfg.ProviderEndpoints {
+			if e.URLEntered {
+				operatorAddrs.Add(e.URL)
+			}
+			if e.URL2Entered {
+				operatorAddrs.Add(e.URL2)
+			}
+		}
+		return buildProvider(cfg)
 	}
 	providerManager := enrich.NewManager(db, enrichSvc, metadataCatalog, providerBuild)
 	// Apply the persisted settings at boot so the DB is authoritative — UNLESS a
@@ -1200,10 +1224,19 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 		view, err := accessSvc.OnlineSourcesFor(userID)
 		return err == nil && view.Allows(sourceID)
 	})
-	authSvc.SetOnAccessChange(func(userID string) { onlineSvc.Revalidate(userID) })
+	// The same rule for Title sessions and open /events streams: they outlast neither
+	// the grant that opened them nor the User. A stream is ended rather than
+	// re-scoped; its reconnect is authenticated and scoped afresh.
+	playbackSvc.SetScopeResolver(accessSvc.Resolve)
+	accessChanged := func(userID string) {
+		onlineSvc.Revalidate(userID)
+		playbackSvc.Revalidate(userID)
+		broker.CloseUser(userID)
+	}
+	authSvc.SetOnAccessChange(accessChanged)
 	pluginManager.SetOnUsersDeleted(func(ids []string) {
 		for _, id := range ids {
-			onlineSvc.Revalidate(id)
+			accessChanged(id)
 		}
 	})
 
@@ -1414,6 +1447,7 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 		// Group mappings, their re-check and "re-sync now".
 		SignInRecheck: signInRecheck,
 		GroupMappings: db,
+		OperatorAddrs: operatorAddrs,
 		// Each User's auto-skip kinds (ADR-0065 §6).
 		MarkerAutoSkip: db,
 	})

@@ -376,9 +376,18 @@ func (s *Service) Login(ctx context.Context, username, password string, dev Devi
 	// "ADA" typed is the User "Ada", and one name to the limiter.
 	typed := username
 	username = localUsername(username)
-	if err := s.refuseLogin(username, clientIP); err != nil {
+	reserved, err := s.refuseLogin(username, clientIP)
+	if err != nil {
 		return LoginResult{}, err
 	}
+	// The attempt is already charged. Only a failed guess keeps the charge; every
+	// other way out hands it back.
+	keepCharge := false
+	defer func() {
+		if !keepCharge {
+			reserved.refund()
+		}
+	}()
 
 	user, err := s.userSigningInAs(username)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -412,6 +421,11 @@ func (s *Service) Login(ctx context.Context, username, password string, dev Devi
 	if kdfAbandoned(verr) {
 		return LoginResult{}, verr
 	}
+	if errors.Is(verr, ErrKDFBusy) {
+		// Too many derivations already queued; nothing was checked, so nothing is
+		// charged. Answered as throttled, the error the caller already handles.
+		return LoginResult{}, &LoginThrottledError{RetryAfter: kdfBusyRetryAfter}
+	}
 	if local && verr == nil {
 		// Everything past "the password was right" is shared with the device-code
 		// grant (ADR-0036), which authenticates differently but must produce an
@@ -427,7 +441,7 @@ func (s *Service) Login(ctx context.Context, username, password string, dev Devi
 	// here. See sign_in.go.
 	res, err := s.signInExternally(ctx, typed, password, dev)
 	if errors.Is(err, errNoProviderAccepted) {
-		s.chargeLoginFailure(username, clientIP)
+		keepCharge = true
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	return res, err
@@ -636,9 +650,12 @@ func (s *Service) User(id string) (store.User, error) {
 	return u, err
 }
 
-// SetPassword resets a User's password (Admin recovery). ErrInvalidUser for an
-// empty password; ErrUserNotFound for an unknown User. ctx is threaded in for the
-// KDF meter (password.go), same as CreateUser.
+// SetPassword resets a User's password (Admin recovery) and ends every session
+// the User holds — bearer tokens, stream tokens, approved device pairings — in the
+// same transaction as the change, so nothing established under the old password
+// survives it. ErrInvalidUser for an empty password; ErrUserNotFound for an
+// unknown User. ctx is threaded in for the KDF meter (password.go), same as
+// CreateUser.
 func (s *Service) SetPassword(ctx context.Context, id, password string) error {
 	if password == "" {
 		return ErrInvalidUser

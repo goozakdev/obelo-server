@@ -229,7 +229,7 @@ func handleStreamTokenSubtree(deps Deps) http.HandlerFunc {
 			return
 		}
 		file, ok := strings.CutPrefix(artifact, streamHLSArtifactPrefix)
-		if !ok || file == "" || strings.Contains(file, "/") {
+		if !ok || !hlsFileNameOK(file) {
 			refuseStreamToken(w)
 			return
 		}

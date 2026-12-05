@@ -436,6 +436,10 @@ func deletePluginRows(tx execer, id string) error {
 		`DELETE FROM subtitle_providers WHERE slug = ?`,
 		`DELETE FROM lyric_provider_order WHERE slug = ?`,
 		`DELETE FROM library_provider_override WHERE provider = ?`,
+		// An Online source's slug IS its Plugin's id and the grant table has no foreign
+		// key to plugins, so a grant left here would authorise whatever package is next
+		// installed under the id — a decision nobody made for it.
+		`DELETE FROM user_online_source_access WHERE source_id = ?`,
 		// The one UPDATE in the list: the Authoritative pointer is a COLUMN on a row
 		// that carries a Library's other policy keys, so deleting the row would take
 		// enrich_enabled and metadata_language with it. NULL is inherit (ADR-0027's

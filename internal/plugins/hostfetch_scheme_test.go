@@ -265,19 +265,21 @@ func TestARedirectIntoPrivateSpaceIsRefusedAtTheDial(t *testing.T) {
 	}
 }
 
-// TestTheDialCheckRefusesPrivateSpaceAndAllowsTheTailnet: the judgement made of
-// the address actually connected to. 100.64.0.0/10 is shared address space and a
-// Tailscale tailnet's, and it stays reachable.
-func TestTheDialCheckRefusesPrivateSpaceAndAllowsTheTailnet(t *testing.T) {
+// TestTheDialCheckRefusesPrivateSpaceAndTheTailnet: the judgement made of the
+// address actually connected to. 100.64.0.0/10 is shared address space and a
+// Tailscale tailnet's, and a plugin-chosen target may not reach it, nor this-network
+// (0/8) or the reserved range (240/4); an operator-typed URL is exempt elsewhere.
+func TestTheDialCheckRefusesPrivateSpaceAndTheTailnet(t *testing.T) {
 	plugins.Parallel(t)
-	for _, addr := range []string{"203.0.113.7:443", "100.64.0.1:443", "100.127.255.254:80", "[2001:db8::1]:443"} {
+	for _, addr := range []string{"203.0.113.7:443", "100.63.255.254:443", "100.128.0.1:80", "[2001:db8::1]:443"} {
 		if err := plugins.CheckDialedAddress(addr); err != nil {
 			t.Errorf("dial to %s refused: %v", addr, err)
 		}
 	}
 	for _, addr := range []string{"127.0.0.1:80", "10.0.0.1:80", "192.168.1.2:443", "169.254.169.254:80",
 		"0.0.0.0:80", "[::]:80", "172.16.0.1:80", "172.31.255.254:443", "[fc00::1]:80", "[fd12:3456::1]:443",
-		"[::1]:80", "[fe80::1%en0]:80", "[::ffff:127.0.0.1]:80", "not-an-address"} {
+		"[::1]:80", "[fe80::1%en0]:80", "[::ffff:127.0.0.1]:80", "not-an-address",
+		"100.64.0.1:443", "100.100.1.1:80", "100.127.255.254:80", "0.1.2.3:80", "240.0.0.1:80"} {
 		if err := plugins.CheckDialedAddress(addr); err == nil {
 			t.Errorf("dial to %s allowed", addr)
 		}
@@ -372,6 +374,37 @@ func TestAProxyDoesNotLaunderAPrivateTarget(t *testing.T) {
 	}
 	if !log.contains(t, "plugin audit", "plugin=proxy-private-probe", "host=internal.example.test") {
 		t.Fatalf("no audit line for the private target:\n%s", log.all())
+	}
+}
+
+// TestAPluginChosenTargetResolvingIntoTheTailnetIsRefused: a manifest-licensed host
+// whose name resolves into 100.64.0.0/10 is refused before anything is sent, as a
+// private one is. Only an operator-typed URL may name a tailnet peer.
+func TestAPluginChosenTargetResolvingIntoTheTailnetIsRefused(t *testing.T) {
+	plugins.ResolveAs(t, "100.100.1.1")
+	client, hits, _ := proxyStandIn(t)
+
+	dataDir := t.TempDir()
+	plugintest.Install(t, dataDir,
+		plugintest.MetadataProviderManifest("tailnet-probe", fullMusicProvides(), "peer.example.test"))
+	log := &logSink{}
+	set := loadWith(t, dataDir, log, plugins.Options{HTTPClient: client})
+	provider, _ := providerFor(t, set, "tailnet-probe", pluginapi.Settings{
+		Enabled:    true,
+		Secret:     "a-key",
+		URL:        fetchingURL("http://operator.example.test", "http://peer.example.test/data"),
+		URLEntered: true,
+	})
+
+	resp, err := provider.Lookup(context.Background(), albumRef())
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the proxy was asked %d times for a tailnet target", n)
+	}
+	if !strings.Contains(resp.Detail, "refused") {
+		t.Fatalf("detail = %q, want a refusal", resp.Detail)
 	}
 }
 

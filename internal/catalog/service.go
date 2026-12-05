@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/access"
 	"github.com/goozakdev/obelo-server/internal/lyrics"
@@ -45,6 +46,10 @@ type Store interface {
 	// chain — is missing), so the direct-file download can apply the caller's
 	// Scope to a route that never loads a Title.
 	LibraryAndRatingOfFile(fileID string) (libraryID, contentRating string, err error)
+	// ShowRatingOfFile is the enriched rating of the Show owning the File's
+	// Episode ("" for a non-Episode or an unrated Show), the other half of an
+	// Episode's effective rating.
+	ShowRatingOfFile(fileID string) (string, error)
 	// GenresForTitles bulk-reads enriched genres for a page of Titles, keyed by
 	// id, so a browse list attaches genres without an N+1 query.
 	GenresForTitles(titleIDs []string) (map[string][]string, error)
@@ -243,6 +248,12 @@ func (s *Service) ResolveArtworkPath(p string) string {
 	if p == "" || filepath.IsAbs(p) {
 		return p
 	}
+	// A cache-relative name is one plain element directly under artworkDir. Anything
+	// else (a ".." walk, a separator) resolves to a name that is never a file, not to
+	// "": http.ServeFile("") would serve a directory.
+	if !filepath.IsLocal(p) || strings.ContainsAny(p, `/\`) {
+		return filepath.Join(s.artworkDir, ".refused")
+	}
 	return filepath.Join(s.artworkDir, p)
 }
 
@@ -373,7 +384,7 @@ func (s *Service) GetTitle(scope access.Scope, id string) (store.TitleDetail, er
 	}
 	// A Title in a Library the caller may not access, or above their Rating
 	// ceiling, is hidden as 404 (existence-hiding). No-op under an all-access scope.
-	if !scope.AllowsLibrary(d.LibraryID) || !scope.AllowsRating(d.ContentRating) {
+	if !scope.AllowsLibrary(d.LibraryID) || !scope.AllowsTitleRating(d.ContentRating, d.ShowContentRating) {
 		return store.TitleDetail{}, ErrNotFound
 	}
 	return d, nil
@@ -458,7 +469,13 @@ func (s *Service) FileByID(scope access.Scope, id string) (store.File, error) {
 	if err != nil {
 		return store.File{}, err
 	}
-	if !scope.AllowsLibrary(lib) || !scope.AllowsRating(rating) {
+	// An Episode's effective rating is the stricter of its own and its Show's; a
+	// failed lookup of the Show's rating is an error, never "unrated".
+	showRating, err := s.store.ShowRatingOfFile(id)
+	if err != nil {
+		return store.File{}, err
+	}
+	if !scope.AllowsLibrary(lib) || !scope.AllowsTitleRating(rating, showRating) {
 		return store.File{}, ErrNotFound
 	}
 	f, err := s.store.FileByID(id)

@@ -153,6 +153,8 @@ type Service struct {
 	mediaAllow  func(sourceID, host string) bool
 	lookup      func(ctx context.Context, host string) ([]net.IP, error)
 	exemptAddrs map[string]bool
+	// dialExempt is exemptAddrs for the default client's dial check.
+	dialExempt *safefetch.OperatorAddrs
 }
 
 // New returns a Service over the sources registered in reg. client carries the
@@ -160,10 +162,13 @@ type Service struct {
 // private-address redirect policy; nil means a client with the default transport
 // and no overall timeout, since a relayed stream outlives any fixed one.
 func New(reg *pluginapi.Registry, client *http.Client) *Service {
+	dialExempt := &safefetch.OperatorAddrs{}
 	if client == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.ResponseHeaderTimeout = 30 * time.Second
-		client = &http.Client{Transport: tr}
+		// The default client refuses a non-public address at the DIAL as well, the
+		// first hop and the DNS-rebinding window included. The only exemption is what
+		// a test names through ExemptMediaAddrs.
+		client = safefetch.DialGuardedClient(0, dialExempt)
+		client.Transport.(*http.Transport).ResponseHeaderTimeout = 30 * time.Second
 	}
 	guarded := safefetch.Guard(client)
 	guarded.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -176,11 +181,12 @@ func New(reg *pluginapi.Registry, client *http.Client) *Service {
 	}
 	return &Service{
 		reg: reg, client: guarded,
-		sessions: map[string]*Session{},
-		thumbs:   map[string]*thumbLRU{},
-		cache:    map[cacheKey]cacheEntry{},
-		now:      time.Now,
-		lookup:   lookupIPs,
+		sessions:   map[string]*Session{},
+		thumbs:     map[string]*thumbLRU{},
+		cache:      map[cacheKey]cacheEntry{},
+		now:        time.Now,
+		lookup:     lookupIPs,
+		dialExempt: dialExempt,
 	}
 }
 
@@ -216,6 +222,27 @@ func (s *Service) Revalidate(userID string) int {
 		// The note first, so a player that sees the stream stop finds why.
 		s.leaveNote(h, "You no longer have access to "+h.SourceName)
 		if s.End(h.ID) {
+			ended++
+		}
+	}
+	return ended
+}
+
+// EndUser ends, at once, every live session userID holds, whatever the source: the cut
+// for a credential that was reset. Every other User's sessions are untouched. It returns
+// how many it ended.
+func (s *Service) EndUser(userID string) int {
+	var ids []string
+	s.mu.Lock()
+	for id, sess := range s.sessions {
+		if sess.UserID == userID {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	ended := 0
+	for _, id := range ids {
+		if s.End(id) {
 			ended++
 		}
 	}
@@ -589,6 +616,13 @@ func (s *Service) Thumbnail(ctx context.Context, sourceID, itemID string) ([]byt
 	}
 	ctx, cancel := context.WithTimeout(ctx, thumbnailTimeout)
 	defer cancel()
+	// The Plugin chose this URL, so it gets the judgment a media URL gets before the
+	// host connects: https, a host the manifest licenses, no non-public address. The
+	// client's own checks cover only the redirects off it.
+	if err := s.checkMediaURL(ctx, sourceID, target); err != nil {
+		log.Printf("obelo: online source %s: thumbnail refused: %v", sourceID, err)
+		return nil, "", ErrUnavailable
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, "", ErrUnavailable

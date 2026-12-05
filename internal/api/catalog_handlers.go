@@ -350,6 +350,37 @@ type titleDetailJSON struct {
 	Track *trackContextJSON `json:"track,omitempty"`
 }
 
+// withoutPaths blanks every on-disk path in a Title detail — File, extra and
+// artwork sources — for a caller who must not learn the sharer's disk layout (the
+// remote role). It copies the nested slices, so d's own backing arrays are
+// untouched.
+func (d titleDetailJSON) withoutPaths() titleDetailJSON {
+	editions := make([]editionJSON, len(d.Editions))
+	for i, e := range d.Editions {
+		files := make([]fileJSON, len(e.Files))
+		copy(files, e.Files)
+		for j := range files {
+			files[j].Path = ""
+		}
+		e.Files = files
+		editions[i] = e
+	}
+	d.Editions = editions
+	extras := make([]extraJSON, len(d.Extras))
+	copy(extras, d.Extras)
+	for i := range extras {
+		extras[i].Path = ""
+	}
+	d.Extras = extras
+	artwork := make([]artworkJSON, len(d.Artwork))
+	copy(artwork, d.Artwork)
+	for i := range artwork {
+		artwork[i].Path = ""
+	}
+	d.Artwork = artwork
+	return d
+}
+
 func toTitleDetail(d store.TitleDetail, ws store.WatchState) titleDetailJSON {
 	editions := make([]editionJSON, 0, len(d.Editions))
 	for _, e := range d.Editions {
@@ -1406,6 +1437,9 @@ func handleGetTitle(deps Deps) http.HandlerFunc {
 			return
 		}
 		out := toTitleDetail(d, ws)
+		if callerIsRemote(r) {
+			out = out.withoutPaths()
+		}
 		// For an Episode, attach its Show/Season/episode parent context (a Movie
 		// has none — ErrNotFound — so the field stays omitted).
 		if d.Kind == "episode" {

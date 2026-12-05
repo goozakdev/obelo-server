@@ -33,7 +33,7 @@ func (db *DB) DiscoveryCatalog(userID string, filter AccessFilter) ([]DiscoveryI
 	var out []DiscoveryItem
 	byID := map[string]*DiscoveryItem{}
 
-	clause, args := filter.titleClauses("t.library_id", "t.content_rating")
+	clause, args := filter.titleClauses("t.library_id", "t.content_rating", "t.season_id")
 	rows, err := db.Query(
 		`SELECT t.id, t.library_id, t.title, COALESCE(t.year, 0), COALESCE(w.watched, 0)
 		   FROM titles t LEFT JOIN watch_state w ON w.title_id = t.id AND w.user_id = ?

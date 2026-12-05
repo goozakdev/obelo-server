@@ -185,11 +185,13 @@ func (s *Service) MintLinkInvite(userID string) (LinkInvite, error) {
 // why unknown, expired and spent are one answer.
 func (s *Service) RedeemLinkInvite(code, serverID, serverName, clientIP string) (LoginResult, error) {
 	now := s.now()
-	if ok, retryAfter := s.linkRedeemFails.allow(sourceKey(clientIP), now); !ok {
+	// Charged up front, atomically with the check, and handed back below once the
+	// code is known to be real. See fixedWindowLimiter.reserve.
+	reserved, retryAfter := s.linkRedeemFails.reserve(sourceKey(clientIP), now)
+	if reserved == nil {
 		return LoginResult{}, &LinkRedeemThrottledError{RetryAfter: retryAfter}
 	}
 	if code == "" || serverID == "" {
-		s.linkRedeemFails.charge(sourceKey(clientIP), now)
 		return LoginResult{}, ErrInvalidInvite
 	}
 
@@ -198,9 +200,11 @@ func (s *Service) RedeemLinkInvite(code, serverID, serverName, clientIP string) 
 	// expired invite and a spent one are indistinguishable from here on.
 	inv, err := s.store.RedeemLinkInvite(hashToken(code), formatTime(now))
 	if errors.Is(err, store.ErrNotFound) {
-		s.linkRedeemFails.charge(sourceKey(clientIP), now)
 		return LoginResult{}, ErrInvalidInvite
 	}
+	// The invite was real (or the store failed), so this was not a wrong guess:
+	// past here nothing is charged.
+	reserved.refund()
 	if err != nil {
 		// A store failure is our fault, not the caller's; charging it would let a
 		// sick database lock out the Server trying to link.

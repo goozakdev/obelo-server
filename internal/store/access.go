@@ -65,13 +65,32 @@ func (f AccessFilter) showRatingClause(showIDCol string) (string, []any) {
 		toArgs(f.BlockedRatings)
 }
 
-// titleClauses combines the Library and Title-rating predicates for a query over
-// the titles table (both apply at the same WHERE level). Either part is empty
-// when its dimension is unrestricted.
-func (f AccessFilter) titleClauses(libraryCol, ratingCol string) (string, []any) {
+// episodeShowRatingClause returns an ANDable fragment excluding Episodes whose
+// parent Show's ENRICHED Content rating is above the ceiling, or ("", nil) when
+// uncapped. seasonCol is the titles.season_id column in the caller's query. An
+// Episode's effective rating is the stricter of its own content_rating (which
+// titleRatingClause applies) and its Show's, so the Episodes of a hidden Show
+// are hidden with it. A Title with no Season (a Movie, a Track) is untouched.
+func (f AccessFilter) episodeShowRatingClause(seasonCol string) (string, []any) {
+	if len(f.BlockedRatings) == 0 {
+		return "", nil
+	}
+	return " AND (" + seasonCol + " IS NULL OR " + seasonCol + ` NOT IN (
+		SELECT se.id FROM seasons se
+		  JOIN entity_enrichment ee ON ee.entity_type = 'show' AND ee.entity_id = se.show_id
+		 WHERE ee.content_rating IN (` + placeholders(len(f.BlockedRatings)) + ")))",
+		toArgs(f.BlockedRatings)
+}
+
+// titleClauses combines the Library, Title-rating and parent-Show-rating
+// predicates for a query over the titles table (all apply at the same WHERE
+// level). Any part is empty when its dimension is unrestricted.
+func (f AccessFilter) titleClauses(libraryCol, ratingCol, seasonCol string) (string, []any) {
 	lc, la := f.libraryClause(libraryCol)
 	rc, ra := f.titleRatingClause(ratingCol)
-	return lc + rc, append(la, ra...)
+	sc, sa := f.episodeShowRatingClause(seasonCol)
+	args := append(la, ra...)
+	return lc + rc + sc, append(args, sa...)
 }
 
 // showClauses combines the Library and Show-rating predicates for a query over

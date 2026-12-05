@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/goozakdev/obelo-server/internal/auth"
 	"github.com/goozakdev/obelo-server/internal/library"
 	"github.com/goozakdev/obelo-server/internal/store"
 )
@@ -52,6 +53,22 @@ func toLibraryJSON(l store.Library, linked linkedState) libraryJSON {
 		Available:    available,
 		LinkedServer: server,
 	}
+}
+
+// callerIsRemote reports whether the request is a linked Server's (the remote
+// role). The Library Export withholds every filesystem path from a peer (ADR-0056
+// §4), so the browse and detail routes that role can also reach withhold them
+// too. An unidentified request counts as remote: it fails closed.
+func callerIsRemote(r *http.Request) bool {
+	id, ok := identityFrom(r.Context())
+	return !ok || id.User.Role == auth.RoleRemote
+}
+
+// withoutPaths drops the Library's root folders, which are paths on the sharer's
+// disk.
+func (l libraryJSON) withoutPaths() libraryJSON {
+	l.RootFolders = []libraryRootJSON{}
+	return l
 }
 
 // --- POST /libraries (Admin) -----------------------------------------------
@@ -165,9 +182,14 @@ func handleListLibraries(deps Deps) http.HandlerFunc {
 			return
 		}
 		linked := loadLinkedState(deps)
+		remote := callerIsRemote(r)
 		out := make([]libraryJSON, 0, len(libs))
 		for _, l := range libs {
-			out = append(out, toLibraryJSON(l, linked))
+			lj := toLibraryJSON(l, linked)
+			if remote {
+				lj = lj.withoutPaths()
+			}
+			out = append(out, lj)
 		}
 		writeJSON(w, http.StatusOK, librariesResponse{Libraries: out})
 	}
@@ -200,7 +222,11 @@ func handleGetLibrary(deps Deps) http.HandlerFunc {
 				"failed to get library", nil)
 			return
 		}
-		writeJSON(w, http.StatusOK, toLibraryJSON(lib, loadLinkedState(deps)))
+		out := toLibraryJSON(lib, loadLinkedState(deps))
+		if callerIsRemote(r) {
+			out = out.withoutPaths()
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

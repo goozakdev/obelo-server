@@ -89,6 +89,31 @@ func TestTheAuthorizeURLCarriesTheHostsValues(t *testing.T) {
 	}
 }
 
+func TestAStepUpAuthorizeURLAsksTheIssuerToAuthenticateAgain(t *testing.T) {
+	var posted url.Values
+	p := New(provider(t, true, "", &posted))
+	build := func(prompt string, maxAge int) url.Values {
+		resp, err := p.AuthorizeURL(context.Background(), pluginapi.SignInAuthorizeRequest{
+			State: "st", CodeChallenge: "ch", CodeChallengeMethod: "S256", Nonce: "n",
+			RedirectURI: "https://obelo.example/sign-in/callback", Prompt: prompt, MaxAge: maxAge,
+		})
+		if err != nil {
+			t.Fatalf("AuthorizeURL: %v", err)
+		}
+		u, err := url.Parse(resp.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Query()
+	}
+	if q := build("login", 300); q.Get("prompt") != "login" || q.Get("max_age") != "300" {
+		t.Errorf("a step-up url has prompt=%q max_age=%q, want login and 300", q.Get("prompt"), q.Get("max_age"))
+	}
+	if q := build("", 0); q.Has("prompt") || q.Has("max_age") {
+		t.Errorf("a plain sign-in url carries prompt/max_age: %v", q)
+	}
+}
+
 func TestTheExchangeAnswersTheTokenAndTheUserinfoIdentity(t *testing.T) {
 	var posted url.Values
 	token := unsignedToken(t, map[string]any{"sub": "token-sub"})

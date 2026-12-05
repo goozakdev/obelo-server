@@ -27,6 +27,7 @@ import (
 	"github.com/goozakdev/obelo-server/internal/onlinesource"
 	"github.com/goozakdev/obelo-server/internal/organize"
 	"github.com/goozakdev/obelo-server/internal/playback"
+	"github.com/goozakdev/obelo-server/internal/safefetch"
 	"github.com/goozakdev/obelo-server/internal/scanner"
 	"github.com/goozakdev/obelo-server/internal/server"
 	"github.com/goozakdev/obelo-server/internal/signin"
@@ -64,7 +65,7 @@ type LibraryTitleCounter interface {
 // satisfies it. May be nil in narrow unit tests, and the route then answers 503
 // rather than pretending the Library is empty.
 type ExportReader interface {
-	ExportLibrary(libraryID string, after store.ExportCursor, limit int) (store.ExportPage, error)
+	ExportLibrary(libraryID string, filter store.AccessFilter, after store.ExportCursor, limit int) (store.ExportPage, error)
 }
 
 // ScanScopeResolver resolves a Targeted scan's on-disk scope from a browsable
@@ -349,6 +350,10 @@ type Deps struct {
 	// 503; the Users list then flags nobody.
 	SignInRecheck *signin.Rechecker
 	GroupMappings GroupMappingStore
+	// OperatorAddrs are the host:port addresses the operator configured as fetch
+	// targets (a LAN image mirror): the only first hops the provider-image proxy may
+	// dial into private space. Nil exempts nothing.
+	OperatorAddrs *safefetch.OperatorAddrs
 }
 
 // Handler builds the root http.Handler for the whole API, mounted at /api/v1.
@@ -359,7 +364,7 @@ func Handler(deps Deps) http.Handler {
 
 	// One proxy (one per-boot signing key) for this process, captured by every
 	// closure below through the deps copy. See provider_image.go.
-	deps.providerImages = newProviderImageProxy()
+	deps.providerImages = newProviderImageProxy(deps.OperatorAddrs)
 
 	// Register /server for all methods and gate the method inside the handler:
 	// a catch-all "/" route (below) would otherwise shadow ServeMux's built-in
@@ -373,7 +378,7 @@ func Handler(deps Deps) http.Handler {
 	mux.HandleFunc("/setup", requireMethod(http.MethodPost, handleSetup(deps.Auth, deps.SetupRequireClaim)))
 	mux.HandleFunc("/auth/login", requireMethod(http.MethodPost, handleLogin(deps.Auth)))
 	mux.HandleFunc("/auth/logout",
-		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleLogout(deps.Auth))))
+		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleLogout(deps.Auth, deps.Events))))
 	// POST /auth/media-cookie re-issues the ms_media cookie carrying the CURRENT
 	// bearer's token (appletv-parity/12). Bearer-only (requireAuth), NOT
 	// requireAuthAllowCookie: a lone ms_media cookie must not authorize re-issuing
@@ -393,6 +398,8 @@ func Handler(deps Deps) http.Handler {
 		requireMethod(http.MethodPost, handleDeviceToken(deps.Auth)))
 	mux.HandleFunc("/auth/device/approve",
 		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleDeviceApprove(deps.Auth))))
+	mux.HandleFunc("/auth/device/preview",
+		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleDevicePreview(deps.Auth))))
 
 	// Linking, the sharing side (ADR-0055): another household's Server redeems the
 	// one-time invite an Admin minted for a `remote` User, and receives an ordinary
@@ -408,7 +415,7 @@ func Handler(deps Deps) http.Handler {
 		requireMethod(http.MethodGet, requireAuth(deps.Auth, handleListDevices(deps.Auth))))
 	// DELETE /devices/{id} revokes a Device (self or Admin).
 	mux.HandleFunc("/devices/",
-		requireMethod(http.MethodDelete, requireAuth(deps.Auth, handleDeleteDevice(deps.Auth))))
+		requireMethod(http.MethodDelete, requireAuth(deps.Auth, handleDeleteDevice(deps.Auth, deps.Events))))
 
 	// User management (ADR-0010 admin scope): create/list/get/delete Users and
 	// reset passwords. Every route is Admin-only — requireAdmin layers on
@@ -620,7 +627,7 @@ func Handler(deps Deps) http.Handler {
 	// auth because a browser EventSource cannot set an Authorization header (same
 	// rationale as the media GETs); native clients may use the bearer header.
 	mux.HandleFunc("/events",
-		requireMethod(http.MethodGet, requireAuthAllowCookie(deps.Auth, requireScope(deps.Access, handleEvents(deps.Events)))))
+		requireMethod(http.MethodGet, requireAuthAllowCookie(deps.Auth, requireScope(deps.Access, handleEvents(deps.Events, deps.Auth, deps.Access)))))
 
 	// Sign-in providers (ADR-0063): GET/PUT /settings/sign-in-providers, the order
 	// a login asks the password-flow Sign-in providers in after the Local password.

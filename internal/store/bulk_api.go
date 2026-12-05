@@ -21,7 +21,7 @@ type CollectionVisibleSummary struct {
 // first is the head of CollectionMemberIDs' (sort_title, id) order restricted to
 // those. A Collection with no visible member has no entry.
 func (db *DB) CollectionVisibleSummaries(filter AccessFilter) (map[string]CollectionVisibleSummary, error) {
-	accessClause, args := filter.titleClauses("t.library_id", "t.content_rating")
+	accessClause, args := filter.titleClauses("t.library_id", "t.content_rating", "t.season_id")
 	// MIN over sort_title NUL id picks the (sort_title, id) head: NUL sorts below
 	// every other byte, so a shorter sort_title still precedes a longer one it
 	// prefixes, as ORDER BY sort_title, id would put it.

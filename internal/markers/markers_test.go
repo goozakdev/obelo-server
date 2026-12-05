@@ -1,7 +1,9 @@
 package markers
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -132,5 +134,29 @@ func TestClassifyReadsTheNameAfterAChapterNumber(t *testing.T) {
 		if got := Classify(label); got != want {
 			t.Errorf("Classify(%q) = %q, want %q", label, got, want)
 		}
+	}
+}
+
+// TestParseEDLCapsSpansPerFile: a hostile `.edl` with thousands of labelled lines
+// yields a bounded handful of spans, never one per line.
+func TestParseEDLCapsSpansPerFile(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&b, "%d %d 0 Intro\n", i*2, i*2+1)
+	}
+	if got := len(ParseEDL([]byte(b.String()), 0)); got != 64 {
+		t.Errorf("ParseEDL kept %d spans, want the cap of 64", got)
+	}
+}
+
+// TestFromChaptersCapsSpansPerFile: the same bound holds for a File whose chapter
+// list names an Intro thousands of times.
+func TestFromChaptersCapsSpansPerFile(t *testing.T) {
+	var chapters []Chapter
+	for i := 0; i < 5000; i++ {
+		chapters = append(chapters, Chapter{Title: "Intro", StartMs: int64(i * 2000), EndMs: int64(i*2000 + 1000)})
+	}
+	if got := len(FromChapters(chapters, 0)); got != 64 {
+		t.Errorf("FromChapters kept %d spans, want the cap of 64", got)
 	}
 }

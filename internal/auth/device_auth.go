@@ -304,8 +304,12 @@ func (s *Service) StartDeviceAuth(dev DeviceInput, clientIP string) (DeviceAuthS
 // ApproveDeviceCode authorizes a pending request on behalf of userID, and
 // returns the request so the caller can tell the human what they just signed in.
 //
-// Every failure here is charged against the User's rate limit, because from the
-// limiter's side "unknown code" and "guess" are the same event.
+// A refusal about the CODE is charged against the User's rate limit (unknown,
+// malformed, expired or no longer pending), because from the limiter's side
+// "unknown code" and "guess" are the same event. A failure that is not a guess is
+// not charged: a store error is refunded, and a code that resolved is refunded
+// before the approval is written, so losing the race to another phone costs the
+// User nothing either.
 func (s *Service) ApproveDeviceCode(userCode, userID string) (store.DeviceAuthRequest, error) {
 	req, err := s.resolveUserCode(userCode, userID)
 	if err != nil {
@@ -324,32 +328,46 @@ func (s *Service) ApproveDeviceCode(userCode, userID string) (store.DeviceAuthRe
 	return req, nil
 }
 
+// PreviewDeviceCode returns the pending request a human-typed code names, so the
+// phone can show WHICH device it is about to sign in before anyone approves. It is
+// the same lookup as ApproveDeviceCode, through the same rate limit and the same
+// single ErrUserCodeUnknown for every "no" — a preview that answered differently
+// would be a second, free way to map the live code space. It changes nothing.
+func (s *Service) PreviewDeviceCode(userCode, userID string) (store.DeviceAuthRequest, error) {
+	return s.resolveUserCode(userCode, userID)
+}
+
 // resolveUserCode normalizes, rate-limits, and looks up a human-typed code,
 // collapsing every "no" into ErrUserCodeUnknown. The collapse is deliberate: a
 // caller who could tell "expired" from "never existed" from "already approved"
 // could map the live code space by watching the difference.
+//
+// The attempt is charged BEFORE the lookup, atomically with the limit check, and
+// handed back when the code turns out to be live or the store fails: concurrent
+// guesses all see each other's charge, where check-then-charge-after let a burst
+// all pass the check first.
 func (s *Service) resolveUserCode(userCode, userID string) (store.DeviceAuthRequest, error) {
-	if !s.allowApproveAttempt(userID) {
+	reserved := s.reserveApproveAttempt(userID)
+	if reserved == nil {
 		return store.DeviceAuthRequest{}, ErrTooManyAttempts
 	}
 	normalized := NormalizeUserCode(userCode)
 	if normalized == "" {
-		s.chargeApproveFailure(userID)
 		return store.DeviceAuthRequest{}, ErrUserCodeUnknown
 	}
 
 	req, err := s.store.DeviceAuthByUserCode(normalized)
 	if errors.Is(err, store.ErrNotFound) {
-		s.chargeApproveFailure(userID)
 		return store.DeviceAuthRequest{}, ErrUserCodeUnknown
 	}
 	if err != nil {
+		reserved.refund()
 		return store.DeviceAuthRequest{}, err
 	}
 	if req.State != store.DeviceAuthPending || !s.now().Before(mustParseTime(req.ExpiresAt)) {
-		s.chargeApproveFailure(userID)
 		return store.DeviceAuthRequest{}, ErrUserCodeUnknown
 	}
+	reserved.refund()
 	return req, nil
 }
 
@@ -476,13 +494,9 @@ func (s *Service) issueSession(user store.User, dev DeviceInput) (LoginResult, e
 // The approve endpoint ignores the retry-after the limiter can report: its 429
 // carries no Retry-After header (the phone's advice is "wait a few minutes and
 // try again"), and adding one would be a contract change, not a cleanup.
-func (s *Service) allowApproveAttempt(userID string) bool {
-	ok, _ := s.approveFails.allow(userID, s.now())
-	return ok
-}
-
-func (s *Service) chargeApproveFailure(userID string) {
-	s.approveFails.charge(userID, s.now())
+func (s *Service) reserveApproveAttempt(userID string) *reservation {
+	r, _ := s.approveFails.reserve(userID, s.now())
+	return r
 }
 
 // --- time ------------------------------------------------------------------

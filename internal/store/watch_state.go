@@ -222,7 +222,7 @@ func (db *DB) ContinueWatching(userID string, limit int, filter AccessFilter) ([
 	if limit <= 0 {
 		limit = 20
 	}
-	clause, clauseArgs := filter.titleClauses("t.library_id", "t.content_rating")
+	clause, clauseArgs := filter.titleClauses("t.library_id", "t.content_rating", "t.season_id")
 	args := []any{userID}
 	args = append(args, clauseArgs...)
 	args = append(args, limit)
@@ -417,6 +417,11 @@ func (db *DB) UpNext(userID string, limit int, filter AccessFilter) ([]UpNextRow
 	// LEFT JOIN, in that order.
 	libClause, libArgs := filter.libraryClause("library_id")
 	rateClause, rateArgs := filter.titleRatingClause("e.content_rating")
+	// An above-ceiling Show hides its Episodes even when they carry no rating of
+	// their own: its enriched rating applies to every candidate.
+	showClause, showArgs := filter.showRatingClause("e.show_id")
+	rateClause += showClause
+	rateArgs = append(rateArgs, showArgs...)
 	args := []any{userID, userID}
 	args = append(args, rateArgs...)
 	args = append(args, libArgs...)
@@ -597,6 +602,9 @@ type ResumePoint struct {
 func (db *DB) ResumePoint(userID, showID string, filter AccessFilter) (ResumePoint, bool, error) {
 	libClause, libArgs := filter.libraryClause("library_id")
 	rateClause, rateArgs := filter.titleRatingClause("e.content_rating")
+	showClause, showArgs := filter.showRatingClause("e.show_id")
+	rateClause += showClause
+	rateArgs = append(rateArgs, showArgs...)
 	// Arg order mirrors the CTE placeholders: userID (started_shows) + showID (its
 	// sh.id filter) + userID (episodes LEFT JOIN) + rate args (picks) + lib args (outer).
 	args := []any{userID, showID, userID}
@@ -663,7 +671,7 @@ func (db *DB) RecentlyAdded(limit int, filter AccessFilter) ([]Title, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	clause, clauseArgs := filter.titleClauses("library_id", "content_rating")
+	clause, clauseArgs := filter.titleClauses("library_id", "content_rating", "season_id")
 	args := append([]any{}, clauseArgs...)
 	args = append(args, limit)
 	rows, err := db.Query(

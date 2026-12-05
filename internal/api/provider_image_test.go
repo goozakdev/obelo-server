@@ -115,6 +115,9 @@ func thumbnailFixture(t *testing.T, imgPath string) (*stubImageHost, *testharnes
 	host := newStubImageHost(t)
 	srv := testharness.New(t,
 		testharness.WithEnrichmentKey("test-key"),
+		// The stub image host is on loopback; the operator "configured" it, which is
+		// the one first hop the proxy's dial check lets into private space.
+		testharness.WithPluginFetchesExemptAt(host.Listener.Addr().String()),
 		testharness.WithMetadataProvider(thumbProvider(host, imgPath)),
 		testharness.WithArtworkFetcher(&fakeFetcher{data: []byte("POSTERBYTES")}),
 	)

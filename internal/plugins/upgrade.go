@@ -610,7 +610,7 @@ func checkUpgradeVersion(id, installed, offered string) error {
 // the hosts, extension points and socket grant, as the preview lists them.
 func diffManifests(old, next pluginapi.Manifest) UpgradePreview {
 	p := UpgradePreview{HostsAdded: []string{}, HostsRemoved: []string{},
-		ExtensionPointsAdded: []string{}, ExtensionPointsRemoved: []string{},
+		ExtensionPointsAdded: []string{}, ExtensionPointsRemoved: []string{}, TrustChanges: []string{},
 		SettingsDropped: []SettingDropped{}, SettingsDeleted: []string{}}
 
 	hostKey := func(h string) string { return strings.ToLower(strings.TrimSpace(h)) }
@@ -653,7 +653,113 @@ func diffManifests(old, next pluginapi.Manifest) UpgradePreview {
 		}
 		seen[e.Kind] = true
 	}
+	p.TrustChanges = trustChanges(old, next)
 	return p
+}
+
+// kindFacts is what trustChanges compares for one extension point.
+type kindFacts struct {
+	caps          map[pluginapi.Capability]bool
+	idToken       *pluginapi.ManifestIDToken
+	role, class   int
+	roleBlank     bool // an entry declares no role, which enrich treats as non-supplement
+	budget, bytes int64
+	budgetUnset   bool // an entry leaves callBudgetMillis to the host's default
+	bytesUnset    bool // an entry leaves maxFetchBytes to the host's default
+}
+
+// factsByKind folds a manifest's entries into one kindFacts per extension point, so
+// several entries of a kind compare as one: the union of their capabilities, the first
+// idToken, the highest of the rest.
+func factsByKind(m pluginapi.Manifest) map[pluginapi.ExtensionPoint]*kindFacts {
+	roleRank := map[pluginapi.Role]int{pluginapi.RoleSupplement: 1, pluginapi.RoleAuthoritative: 2}
+	classRank := map[pluginapi.Class]int{pluginapi.ClassArtworkOnly: 1, pluginapi.ClassFull: 2}
+	out := map[pluginapi.ExtensionPoint]*kindFacts{}
+	for _, e := range m.Provides {
+		f := out[e.Kind]
+		if f == nil {
+			f = &kindFacts{caps: map[pluginapi.Capability]bool{}, idToken: e.IDToken}
+			out[e.Kind] = f
+		}
+		for _, c := range e.Capabilities {
+			f.caps[c] = true
+		}
+		f.role, f.class = max(f.role, roleRank[e.Role]), max(f.class, classRank[e.Class])
+		f.roleBlank = f.roleBlank || e.Role == ""
+		f.budgetUnset = f.budgetUnset || e.CallBudgetMillis == 0
+		f.bytesUnset = f.bytesUnset || e.MaxFetchBytes == 0
+		f.budget, f.bytes = max(f.budget, int64(e.CallBudgetMillis)), max(f.bytes, e.MaxFetchBytes)
+	}
+	return out
+}
+
+// trustChanges names, per extension point, the manifest changes that widen what the
+// host lets the plugin do or vouch for without adding a host, extension point or socket
+// (ADR-0069 decision 4): a capability added (password-sign-in sends every failed local
+// login to the guest, redirect-sign-in opens a provider), an idToken declaration
+// removed or repointed (the host then stops verifying, or verifies against other
+// settings), a raised role or class, a raised call budget or fetch size. A kind the old
+// manifest lacked is compared against nothing, so everything it declares is listed. A
+// limit left unset means the host's default, so setting one where there was none counts
+// as a raise, and so does a set one becoming unset: the host's default is not the
+// plugin's old, lower limit. An empty role counts as above supplement.
+func trustChanges(old, next pluginapi.Manifest) []string {
+	oldBy, nextBy := factsByKind(old), factsByKind(next)
+	out := []string{}
+	done := map[pluginapi.ExtensionPoint]bool{}
+	for _, e := range next.Provides {
+		kind := e.Kind
+		if done[kind] {
+			continue
+		}
+		done[kind] = true
+		n, o := nextBy[kind], oldBy[kind]
+		if o == nil {
+			o = &kindFacts{}
+		}
+		added := map[pluginapi.Capability]bool{}
+		for _, e := range next.Provides {
+			if e.Kind != kind {
+				continue
+			}
+			for _, c := range e.Capabilities {
+				if !o.caps[c] && !added[c] {
+					added[c] = true
+					out = append(out, fmt.Sprintf("%s: capability %s added", kind, c))
+				}
+			}
+		}
+		if o.idToken != nil && (n.idToken == nil || *n.idToken != *o.idToken) {
+			if n.idToken == nil {
+				out = append(out, fmt.Sprintf("%s: the idToken declaration is removed, so the host no longer verifies its ID tokens", kind))
+			} else {
+				out = append(out, fmt.Sprintf("%s: the idToken declaration points at different settings", kind))
+			}
+		}
+		// An empty role is not a lowest rung: enrich treats it as non-supplement, so
+		// supplement becoming empty is an elevation. A kind the old manifest lacked
+		// is compared against nothing, as before.
+		nRole, oRole := n.role, o.role
+		if oldBy[kind] != nil && n.roleBlank {
+			nRole = max(nRole, 2)
+		}
+		if o.roleBlank {
+			oRole = max(oRole, 2)
+		}
+		if nRole > oRole {
+			out = append(out, fmt.Sprintf("%s: role raised", kind))
+		}
+		if n.class > o.class {
+			out = append(out, fmt.Sprintf("%s: class raised", kind))
+		}
+		if n.budget > o.budget || (o.budget > 0 && n.budgetUnset && !o.budgetUnset) {
+			out = append(out, fmt.Sprintf("%s: callBudgetMillis raised", kind))
+		}
+		if n.bytes > o.bytes || (o.bytes > 0 && n.bytesUnset && !o.bytesUnset) {
+			out = append(out, fmt.Sprintf("%s: maxFetchBytes raised", kind))
+		}
+	}
+	return out
 }
 
 // dependentStateStore is the part of the store that counts what other records hold

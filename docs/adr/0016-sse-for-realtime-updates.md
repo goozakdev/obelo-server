@@ -10,3 +10,7 @@ The data flow is one-directional (server→client); client→server is already c
 ## Consequences
 - One streaming endpoint to build and secure; event types authorized per role.
 - Every event maps to a resource a client could poll as a fallback (`/libraries`, `/libraries/{id}/scan`, `/sessions/{id}/*`) — SSE is an optimization, not the only path to state. (There is no `/sessions` collection endpoint yet; an Admin session-list is a known follow-up — see `api-contract.md` §"Real-time updates".)
+
+## Amendment (2026-12-04): a stream obeys revocation, and `enrichProgress` is library-scoped
+- A subscription is bound to the User and Device whose token opened it. It **ends** (the client reconnects and is re-authenticated and re-scoped, or is refused with `401`) on logout, Device delete, User delete, an Admin password reset, a Library grant change, a Rating ceiling change and a Group-mapping role change; the handler also re-authenticates the token and re-resolves the grant set periodically (every 30 s) as a backstop for a revocation no hook announced. The earlier "no live re-scoping mid-connection" limitation stands only for the seconds between a change and its hook.
+- `enrichProgress` names a Library and carries its counts, so it is **library-scoped** like `scanProgress`, not broadcast (the first amendment above listed it as broadcast).

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -165,6 +166,41 @@ func handleTitleSubtitle(cat *catalog.Service, titleID, subID, format string) ht
 	}
 }
 
+// Library-content subtitle reads are bounded: the sidecar is a file anyone with a
+// download client can plant, so it is read (and converted) only when it is a regular
+// file under maxSidecarSubtitleBytes. A cached whole-file WebVTT is the conversion's
+// output, so it gets headroom over the sidecar it came from.
+const (
+	maxSidecarSubtitleBytes = 8 << 20
+	maxCachedSubtitleBytes  = 16 << 20
+)
+
+// readCappedRegular reads path only when it is a regular file of at most max bytes;
+// anything else is errSubtitleNotFound. The Stat comes before the open so a FIFO or
+// device node is never opened, and the read itself is limited in case the file grew.
+func readCappedRegular(path string, max int64) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > max {
+		return nil, errSubtitleNotFound
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, errSubtitleNotFound
+	}
+	return data, nil
+}
+
 // errSubtitleNotFound means no track with the given id belongs to the Title.
 // errSubtitleNotText means the track exists but isn't a deliverable text track
 // (an image track, or a text format ToWebVTT doesn't handle). Both surface as 404.
@@ -186,7 +222,7 @@ func subtitleVTT(ctx context.Context, d store.TitleDetail, subID string) ([]byte
 		if sub.Kind != "text" || !subtitle.IsTextConvertible(sub.Codec) {
 			return nil, errSubtitleNotText
 		}
-		data, err := os.ReadFile(sub.Path)
+		data, err := readCappedRegular(sub.Path, maxSidecarSubtitleBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -228,7 +264,7 @@ func subtitleOriginal(ctx context.Context, d store.TitleDetail, subID, format st
 		if sub.Kind != "text" || subtitle.TextFormat(sub.Codec) != format {
 			return nil, errSubtitleNotText
 		}
-		return os.ReadFile(sub.Path)
+		return readCappedRegular(sub.Path, maxSidecarSubtitleBytes)
 	}
 	// Embedded Streams: codec-copied out of the container by ffmpeg (no transcode,
 	// so ASS styling survives). mov_text folds to "" and never matches here — it

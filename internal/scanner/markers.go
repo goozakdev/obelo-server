@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -118,12 +119,28 @@ func (sc *scanCtx) edlMarkers(path string, durationMs int64) []markers.Span {
 	if name == "" {
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), name))
+	edl := filepath.Join(filepath.Dir(path), name)
+	// A sidecar is library content anyone with a download client can plant: only a
+	// regular file, and only a small one, is read (as lyrics.firstSidecar does). The
+	// Stat comes before the Open so a FIFO named like the .edl is never opened.
+	if fi, err := os.Stat(edl); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	f, err := os.Open(edl)
 	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxEDLBytes+1))
+	if err != nil || len(data) > maxEDLBytes {
 		return nil
 	}
 	return markers.ParseEDL(data, durationMs)
 }
+
+// maxEDLBytes bounds an .edl read. A real edit-decision list is a few lines; a
+// larger file is skipped, not truncated.
+const maxEDLBytes = 1 << 20
 
 // namesIn lists the `.edl` names in dir. It keeps the last folder's, and only
 // that one: the Files of a folder are looked up one after another, so a flat

@@ -61,6 +61,7 @@ function staged(over: Partial<PluginUpgradeStaged["preview"]> = {}): PluginUpgra
       extensionPointsAdded: ["lyric-provider"],
       extensionPointsRemoved: ["event-sink"],
       socketGrantAdded: true,
+      trustChanges: ["sign-in-provider: capability password-sign-in added"],
       settingsDropped: [{ key: "mode", reason: "its type changed from string to integer" }],
       settingsDeleted: ["legacy"],
       ...over,
@@ -96,6 +97,7 @@ describe("the upgrade preview", () => {
     expect(within(dialog).getByTestId("plugin-upgrade-points-added").textContent).toContain("Lyric provider");
     expect(within(dialog).getByTestId("plugin-upgrade-points-removed").textContent).toContain("Event sink");
     expect(within(dialog).getByTestId("plugin-upgrade-socket")).toBeTruthy();
+    expect(within(dialog).getByTestId("plugin-upgrade-trust").textContent).toContain("password-sign-in");
     expect(within(dialog).getByTestId("plugin-upgrade-settings-dropped").textContent).toContain("mode");
     expect(within(dialog).getByTestId("plugin-upgrade-settings-dropped").textContent).toContain("type changed");
     expect(within(dialog).getByTestId("plugin-upgrade-settings-deleted").textContent).toContain("legacy");

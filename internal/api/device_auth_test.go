@@ -253,6 +253,49 @@ func TestDeviceApproveWrongCode(t *testing.T) {
 	}
 }
 
+// TestDevicePreviewNamesTheDeviceAndApprovesNothing: the confirm screen asks who
+// is behind a code before anyone approves. The answer is the declared name and
+// platform and nothing else; the code stays pending, and an anonymous caller or
+// a wrong code gets the same refusals as approve.
+func TestDevicePreviewNamesTheDeviceAndApprovesNothing(t *testing.T) {
+	t.Parallel()
+	srv, admin := newAdminServer(t)
+	start := startFlow(t, srv)
+
+	if status, raw := srv.JSON(http.MethodPost, "/api/v1/auth/device/preview", "",
+		map[string]any{"userCode": start.UserCode}, nil); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated preview = %d, want 401; body: %s", status, raw)
+	}
+
+	var env errEnvelope
+	if status, raw := srv.JSON(http.MethodPost, "/api/v1/auth/device/preview", admin,
+		map[string]any{"userCode": "ZZZZ"}, &env); status != http.StatusNotFound || env.Error.Code != "INVALID_USER_CODE" {
+		t.Fatalf("preview of an unknown code = %d/%s, want 404/INVALID_USER_CODE; body: %s",
+			status, env.Error.Code, raw)
+	}
+
+	var got map[string]any
+	status, raw := srv.JSON(http.MethodPost, "/api/v1/auth/device/preview", admin,
+		map[string]any{"userCode": start.UserCode}, &got)
+	if status != http.StatusOK {
+		t.Fatalf("preview = %d, want 200; body: %s", status, raw)
+	}
+	if strings.Contains(string(raw), start.DeviceCode) {
+		t.Error("the preview leaked the deviceCode")
+	}
+	device, _ := got["device"].(map[string]any)
+	if device["name"] != "Living Room TV" || device["platform"] != "tvos" || len(got) != 1 || len(device) != 2 {
+		t.Errorf("preview = %s, want exactly {device:{name,platform}} for Living Room TV/tvos", raw)
+	}
+
+	// Previewing is not approving: the TV's poll still says pending.
+	status, _ = srv.JSON(http.MethodPost, "/api/v1/auth/device/token", "",
+		map[string]any{"deviceCode": start.DeviceCode}, &env)
+	if status != http.StatusBadRequest || env.Error.Code != "AUTHORIZATION_PENDING" {
+		t.Errorf("after a preview, poll = %d/%s, want 400/AUTHORIZATION_PENDING", status, env.Error.Code)
+	}
+}
+
 // TestDeviceTokenUnknownCode: a poll with a garbage device code is refused, and
 // refused as a device-code problem rather than as a pending one — a client told
 // "pending" would poll a nonexistent flow until its deadline.

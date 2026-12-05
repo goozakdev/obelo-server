@@ -46,3 +46,26 @@ func TestRevokingAccessLeavesANoteThePlayerReads(t *testing.T) {
 		t.Fatal("another User can read the revoked session's note")
 	}
 }
+
+// TestEndUserEndsOnlyThatUsersSessions: a credential reset ends every session the User
+// holds, whatever the source, and no one else's.
+func TestEndUserEndsOnlyThatUsersSessions(t *testing.T) {
+	m := newMediaHost(t, 200)
+	svc, _ := m.service(t, func(int) ([]pluginapi.OnlineVariant, error) {
+		return []pluginapi.OnlineVariant{m.variant("/new.mp4")}, nil
+	})
+	sess := playSeq(t, svc)
+
+	if n := svc.EndUser("someone-else"); n != 0 {
+		t.Fatalf("EndUser for another User = %d, want 0", n)
+	}
+	if _, live := svc.Session(sess.ID); !live {
+		t.Fatal("another User's reset ended the session")
+	}
+	if n := svc.EndUser("u1"); n != 1 {
+		t.Fatalf("EndUser = %d, want 1", n)
+	}
+	if _, live := svc.Session(sess.ID); live {
+		t.Fatal("the session is still live after EndUser")
+	}
+}

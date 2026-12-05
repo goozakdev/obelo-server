@@ -1,7 +1,10 @@
 package link
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/store"
 )
@@ -29,6 +32,19 @@ type MirrorStore interface {
 	// granting, without deleting any of it, and clears its checkpoint so a
 	// re-grant is a full pull (ADR-0056 §6).
 	TombstoneMirror(libraryID string) error
+}
+
+// ErrBadEntityID is a sharer's feed carrying an entity id that is not a plain opaque
+// token. Ids are another household's strings; one with a path separator or a ".."
+// walk is a hostile or broken feed, and nothing from it is applied.
+var ErrBadEntityID = errors.New("link: the sharing server sent an entity id that is not an opaque token")
+
+// opaqueEntityID is the shape an id must have to be applied: the characters the
+// sharer's own ids use (UUIDs, short tokens), with no separator and no ".." run.
+var opaqueEntityIDChars = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+func opaqueEntityID(id string) bool {
+	return opaqueEntityIDChars.MatchString(id) && !strings.Contains(id, "..")
 }
 
 // ExportEntity is one row of a sharer's feed as it arrives. It is issue 05's
@@ -71,6 +87,11 @@ type ExportPage struct {
 func (s *Service) Apply(linkID, libraryID string, entities []ExportEntity, checkpoint string, full bool) error {
 	if s.mirror == nil {
 		return ErrNoMirror
+	}
+	for _, e := range entities {
+		if !opaqueEntityID(e.ID) || (e.ParentID != "" && !opaqueEntityID(e.ParentID)) {
+			return fmt.Errorf("%w: %q (parent %q)", ErrBadEntityID, e.ID, e.ParentID)
+		}
 	}
 	libs, err := s.mirror.LibrariesForLink(linkID)
 	if err != nil {

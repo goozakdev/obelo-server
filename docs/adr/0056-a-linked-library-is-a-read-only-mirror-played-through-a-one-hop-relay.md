@@ -133,3 +133,8 @@ link to it directly. The relay is therefore never a chain.
   one per direction, each with its own `remote` User.
 - Syncing Watch state, Collections, or Playlists across Servers.
 - Photos, or any media kind the sharer's export does not yet carry.
+
+## Amendment (2026-12-04): the export applies the remote User's Rating ceiling, and browse hides paths from the role
+
+- The export is filtered by the caller's Scope as well as its Library grant: a Title or Episode above the `remote` User's Rating ceiling (an Episode's rating being the stricter of its own and its Show's enriched one), a Show or Season above it, and every Edition, File and Stream beneath an excluded Title are **omitted**, not tombstoned. A tombstone marks a row that changed, and a ceiling change touches no row, so an incremental pull has nothing to carry; the mirror drops rows that vanish on its next full pull, when `ApplyMirror` prunes. There is no resync trigger on a ceiling change.
+- The browse and detail routes the `remote` role can reach no longer return filesystem paths: a Library's `rootFolders` come back empty, and a Title detail's File, extra and artwork `path` fields come back as empty strings. Admin and Member responses are unchanged.

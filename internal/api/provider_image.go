@@ -113,21 +113,25 @@ type providerImageProxy struct {
 // signature only vouches for the FIRST url — where that host chooses to redirect is
 // the host's decision, not ours — and the same shape turned up in the artwork
 // fetcher and the subtitle download, so the rule moved somewhere all three could
-// share ONE copy of it. safefetch.CheckRedirect's doc comment carries the reasoning,
-// including why the initial request is deliberately not checked.
+// share ONE copy of it. safefetch.CheckRedirect's doc comment carries the reasoning.
+//
+// The FIRST hop is judged too, at the dial (safefetch.DialGuardedClient): the URL a
+// signature vouches for came out of a provider's JSON, so it is a third party's
+// choice. exempt is the operator's own configured host:port addresses (a LAN image
+// mirror) — the one first hop that may be private.
 //
 // A crypto/rand failure panics rather than degrading to a weak or empty key: it
 // happens at boot, before the listener is up, and the alternative — a server that
 // silently signs with a guessable key — is precisely the open proxy this file
 // exists to prevent.
-func newProviderImageProxy() *providerImageProxy {
+func newProviderImageProxy(exempt *safefetch.OperatorAddrs) *providerImageProxy {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		panic("api: generating provider-image signing key: " + err.Error())
 	}
 	return &providerImageProxy{
 		key:    key,
-		client: safefetch.Client(providerImageTimeout),
+		client: safefetch.DialGuardedClient(providerImageTimeout, exempt),
 	}
 }
 

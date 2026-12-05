@@ -293,6 +293,11 @@ const (
 	//                           can press it again shortly.
 	codeEnrichUnavailable = "ENRICH_UNAVAILABLE"
 	codeEnrichBusy        = "ENRICH_BUSY"
+	// Picking artwork (PUT …/artwork), 422: the image URL names an address the server
+	// will not fetch for a provider's image (loopback, LAN, link-local, reserved), so
+	// nothing was downloaded. A URL the Admin TYPES is not judged this way; a provider's
+	// candidate the Admin selects is.
+	codeArtworkRefused = "ARTWORK_URL_REFUSED"
 	// Metadata-provider settings (Admin-scope /settings/metadata-providers,
 	// metadata-providers 02). All 422 — the request was well-formed JSON but names
 	// an unknown provider or an invalid configuration:

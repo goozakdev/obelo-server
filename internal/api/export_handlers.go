@@ -207,7 +207,7 @@ func handleLibraryExport(deps Deps, libraryID string) http.HandlerFunc {
 			after = cur
 		}
 
-		page, err := deps.Export.ExportLibrary(libraryID, after, parseExportLimit(q.Get("limit")))
+		page, err := deps.Export.ExportLibrary(libraryID, scope.StoreFilter(), after, parseExportLimit(q.Get("limit")))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to export library", nil)
 			return

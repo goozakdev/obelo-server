@@ -20,7 +20,7 @@ import (
 // the browser back in touch with a third party (or hand it a javascript: URL).
 func TestProviderImageProxyURLOnlySignsAbsoluteHTTP(t *testing.T) {
 	t.Parallel()
-	p := newProviderImageProxy()
+	p := newProviderImageProxy(nil)
 
 	for _, tc := range []struct {
 		name string
@@ -61,8 +61,8 @@ func TestProviderImageProxyURLOnlySignsAbsoluteHTTP(t *testing.T) {
 func TestProviderImageRefIsKeyBound(t *testing.T) {
 	t.Parallel()
 	const target = "https://coverartarchive.org/release-group/abc/front-250"
-	minted := newProviderImageProxy()
-	other := newProviderImageProxy() // a "restarted" server: a fresh key
+	minted := newProviderImageProxy(nil)
+	other := newProviderImageProxy(nil) // a "restarted" server: a fresh key
 
 	ref := strings.TrimPrefix(minted.proxyURL(target), APIPrefix+providerImagePath+"?ref=")
 	if ref == "" {
@@ -91,7 +91,7 @@ func TestProviderImageRefIsKeyBound(t *testing.T) {
 // provider_image_test.go.
 func TestProviderImageClientCarriesTheRedirectPolicy(t *testing.T) {
 	t.Parallel()
-	p := newProviderImageProxy()
+	p := newProviderImageProxy(nil)
 	if p.client.CheckRedirect == nil {
 		t.Fatal("the provider-image client follows redirects unchecked")
 	}

@@ -45,6 +45,14 @@ how far to step; the **Server** decides what steps exist. There is still no in-b
    one stream — is refused by *its own* session. If the cap is genuinely full, a step into Transcode
    still gets `SERVER_BUSY`; the client tries a lower Edition rung if one exists, else stays put with
    a non-blocking notice. Still reject-don't-queue; no priority for steps.
+
+   > **Amendment (2026-12-04, security audit):** the bridge is **one session per User and
+   > Device**. While a Device has a session replaced and still in its grace, a further
+   > `replacesSessionId` from that Device replaces nothing: the negotiation is a plain new session,
+   > held to the stream limit and the cap like any other. And a replaced session whose encode has
+   > not started never starts one — its slot is already released, so a launch would be an encode
+   > outside the cap. Without both, a chain of replaces left one uncounted encode per negotiation
+   > for the whole grace. Live encodes are bounded by the cap plus one bridge per Device.
 6. **Audio-only transcodes are unmetered**, like video-copy (ADR-0024) and remux. The cap bounds
    video encodes; an AAC encode is not one, and metering it lets music listeners block a film's step.
 7. **Relay:** the sharer builds the ladder; this Server trims rungs above the home User's Playback

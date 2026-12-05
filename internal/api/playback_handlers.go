@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -993,7 +994,7 @@ func handleSessionSubtree(deps Deps) http.HandlerFunc {
 		// served by a distinct handler that resolves the session's Subtitle tracks;
 		// the video media playlist + .ts segments stay on the runtime path unchanged.
 		if id, file, ok := cutHLS(rest); ok {
-			if id == "" || file == "" || strings.Contains(file, "/") {
+			if id == "" || !hlsFileNameOK(file) {
 				writeError(w, http.StatusNotFound, codeNotFound, "resource not found", nil)
 				return
 			}
@@ -1231,6 +1232,18 @@ func cutHLS(rest string) (id, file string, ok bool) {
 	}
 	return rest[:i], rest[i+len("/hls/"):], true
 }
+
+// hlsFileNameOK reports whether an /hls/{file} name is a single local path element.
+// The router hands over the DECODED path, so %5C arrives as '\', which separates
+// elements on Windows (the release ships windows/amd64): both separators, ':' (a
+// drive or stream designator), NUL and any traversal are refused, not just '/'.
+func hlsFileNameOK(file string) bool {
+	return file != "" && file != "." && !strings.ContainsAny(file, "/\\:\x00") && filepath.IsLocal(file)
+}
+
+// validSubtitleID reports whether a URL-supplied subtitle track id is safe to build a
+// scratch file name from: the same single-local-element rule as an HLS file name.
+func validSubtitleID(subID string) bool { return hlsFileNameOK(subID) }
 
 // hlsArtifactHandler resolves an /hls/{file} artifact name to the handler that
 // serves it. The MASTER playlist is the unified builder (video variant + AUDIO
@@ -1518,8 +1531,13 @@ func wholeSubtitleVTT(ctx context.Context, sctx playback.SessionSubtitleContext,
 	if sctx.ScratchDir == "" {
 		return subtitleVTT(ctx, sctx.Detail, subID)
 	}
+	// subID comes off the URL; it names a file in the scratch dir, so it is checked
+	// before any path is built from it.
+	if !validSubtitleID(subID) {
+		return nil, errSubtitleNotFound
+	}
 	cachePath := subtitleCachePath(sctx.ScratchDir, subID)
-	if data, err := os.ReadFile(cachePath); err == nil {
+	if data, err := readCappedRegular(cachePath, maxCachedSubtitleBytes); err == nil {
 		return data, nil
 	}
 	// Concurrent segment requests for one (session, track) share a single
@@ -1528,7 +1546,7 @@ func wholeSubtitleVTT(ctx context.Context, sctx playback.SessionSubtitleContext,
 	// the last waiter leaves; extractEmbeddedVTT bounds it with its own
 	// size-scaled timeout.
 	return wholeSubtitleFlight.do(ctx, cachePath, func(ctx context.Context) ([]byte, error) {
-		if data, err := os.ReadFile(cachePath); err == nil {
+		if data, err := readCappedRegular(cachePath, maxCachedSubtitleBytes); err == nil {
 			return data, nil
 		}
 		data, err := subtitleVTT(ctx, sctx.Detail, subID)

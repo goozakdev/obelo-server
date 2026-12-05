@@ -53,6 +53,12 @@ var ErrRedirectNotConfigured = errors.New("signin: the redirect sign-in provider
 // redirectTTL is how long a started sign-in may take to come back.
 const redirectTTL = 10 * time.Minute
 
+// reauthMaxAge is how recently the person must have authenticated at the provider for
+// a re-authentication to count: it is sent as max_age with prompt=login, and checked
+// against the ID token's auth_time. Short, because the proof guards attaching a way to
+// sign in that outlives every session; long enough for a password and a second factor.
+const reauthMaxAge = 5 * time.Minute
+
 // maxPendingRedirects bounds the sign-ins in flight. Starting one is
 // unauthenticated, so the table must not grow with whoever asks. A start at the
 // cap gives up the oldest sign-in in flight rather than being refused: refusing
@@ -258,13 +264,17 @@ func (r *Redirects) start(ctx context.Context, providerID, redirectURI, client s
 	state, verifier, nonce, binding := randomToken(), randomToken(), randomToken(), randomToken()
 	challenge := sha256.Sum256([]byte(verifier))
 
-	resp, err := p.AuthorizeURL(ctx, pluginapi.SignInAuthorizeRequest{
+	req := pluginapi.SignInAuthorizeRequest{
 		State:               state,
 		CodeChallenge:       base64.RawURLEncoding.EncodeToString(challenge[:]),
 		CodeChallengeMethod: "S256",
 		Nonce:               nonce,
 		RedirectURI:         redirectURI,
-	})
+	}
+	if purpose.reauth {
+		req.Prompt, req.MaxAge = "login", int(reauthMaxAge/time.Second)
+	}
+	resp, err := p.AuthorizeURL(ctx, req)
 	if err != nil {
 		log.Printf("obelo: sign-in provider %s: %v", providerID, err)
 		return Started{}, fmt.Errorf("signin: %s could not build an authorize URL: %w", providerID, err)
@@ -388,7 +398,7 @@ func (r *Redirects) complete(ctx context.Context, state, code, binding string, p
 		log.Printf("obelo: sign-in provider %s: %v", pending.providerID, err)
 		return "", auth.ExternalAnswer{}, ErrRedirectRefused
 	}
-	answer, err := r.judgeExchange(ctx, p, resp, pending.nonce)
+	answer, err := r.judgeExchange(ctx, p, resp, pending.nonce, pending.purpose.reauth)
 	if err != nil {
 		log.Printf("obelo: sign-in provider %s: the redirect sign-in was refused: %v", pending.providerID, err)
 		return "", auth.ExternalAnswer{}, ErrRedirectRefused
@@ -403,7 +413,7 @@ func (r *Redirects) complete(ctx context.Context, state, code, binding string, p
 }
 
 // judgeExchange is the host's whole judgment on one exchange.
-func (r *Redirects) judgeExchange(ctx context.Context, p pluginapi.SignInRedirectProvider, resp pluginapi.SignInExchangeResponse, nonce string) (auth.ExternalAnswer, error) {
+func (r *Redirects) judgeExchange(ctx context.Context, p pluginapi.SignInRedirectProvider, resp pluginapi.SignInExchangeResponse, nonce string, reauth bool) (auth.ExternalAnswer, error) {
 	if !resp.Accepted || resp.Identity == nil {
 		return auth.ExternalAnswer{}, errors.New("the provider did not accept")
 	}
@@ -432,7 +442,13 @@ func (r *Redirects) judgeExchange(ctx context.Context, p pluginapi.SignInRedirec
 	if issuer == "" || clientID == "" {
 		return auth.ExternalAnswer{}, errors.New("the issuer or the client id is not configured")
 	}
-	claims, err := r.verifier.verify(ctx, resp.IDToken, issuer, clientID, nonce)
+	verify := func() (idTokenClaims, error) { return r.verifier.verify(ctx, resp.IDToken, issuer, clientID, nonce) }
+	if reauth {
+		verify = func() (idTokenClaims, error) {
+			return r.verifier.verifyFresh(ctx, resp.IDToken, issuer, clientID, nonce, reauthMaxAge)
+		}
+	}
+	claims, err := verify()
 	if err != nil {
 		return auth.ExternalAnswer{}, err
 	}

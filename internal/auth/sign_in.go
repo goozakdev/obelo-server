@@ -325,13 +325,14 @@ func (s *Service) checkWithProvider(ctx context.Context, providerID, username, p
 	if provider == nil {
 		return ExternalAnswer{}, ErrUnknownSignInProvider
 	}
-	if err := s.refuseLogin(username, clientIP); err != nil {
+	reserved, err := s.refuseLogin(username, clientIP)
+	if err != nil {
 		return ExternalAnswer{}, err
 	}
 	answer, ok := provider.CheckPassword(ctx, username, password)
 	if !ok {
-		s.chargeLoginFailure(username, clientIP)
 		return ExternalAnswer{}, ErrInvalidCredentials
 	}
+	reserved.refund()
 	return answer, nil
 }

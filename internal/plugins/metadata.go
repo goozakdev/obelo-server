@@ -30,7 +30,8 @@ import (
 // # Artwork
 //
 // A guest returns artwork URLs and never bytes. The HOST's artwork fetcher
-// downloads them, under safefetch's redirect policy, into the identity-keyed
+// downloads them, under safefetch's redirect policy and its dial-time address
+// check (safefetch.DialGuardedClient), into the identity-keyed
 // artwork cache — so the cache, the per-host throttle and the raster-only rule are
 // unchanged and a Plugin can never put bytes into the cache the host did not
 // fetch itself.
@@ -40,9 +41,11 @@ import (
 // reach through http_fetch, and the artwork fetch is not the guest reaching
 // anywhere — it is the host fetching a URL a third party returned, which is
 // exactly what it already does for every Built-in's poster, and it runs under the
-// same policy that protects those (a hop onto 127.0.0.1 or 169.254.169.254 is
-// refused by safefetch). Making an author allowlist their own image CDN would add
-// a second list that only breaks artwork when it is wrong.
+// same policy that protects those: a URL, or a redirect, onto 127.0.0.1 or
+// 169.254.169.254 is refused at the dial, the first hop included, except an
+// address the operator configured (their LAN image mirror). Making an author
+// allowlist their own image CDN would add a second list that only breaks artwork
+// when it is wrong.
 
 // The guest exports, one per contract call. They are unprefixed in the way the
 // Event sink's `deliver` is: obelo_alloc/obelo_free/last_error are ABI plumbing
