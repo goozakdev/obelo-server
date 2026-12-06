@@ -78,6 +78,9 @@ const (
 	// from this session — or a re-auth came back as an identity they do not
 	// hold. The session itself is still good.
 	codeReauthRequired = "REAUTH_REQUIRED"
+	// codeNoLocalPassword (409): POST /me/password from a User who holds no Local
+	// password. Setting a first one is not a self-service act; nothing changed.
+	codeNoLocalPassword = "NO_LOCAL_PASSWORD"
 	// codeUninstallNotConfirmed (409): uninstalling a Sign-in provider would
 	// delete Users, and the request did not name exactly those Users (ADR-0063
 	// decision 10). Nothing was changed.

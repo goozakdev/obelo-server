@@ -148,6 +148,7 @@ export default function ProfileScreen() {
       <AppHeader />
       <main className="app-main">
         <h2 className="section-title">{session?.user.username ?? "Profile"}</h2>
+        {hasPassword && <ChangePasswordForm />}
         <section className="card">
         <h3 className="card-title">Sign-ins</h3>
         {state.status === "loading" && <p className="auth-subtitle">Loading…</p>}
@@ -442,5 +443,96 @@ function PasswordAttachForm({
         Attach
       </button>
     </form>
+  );
+}
+
+// ChangePasswordForm changes the caller's own Local password. Only a User who
+// already has one sees it. The server judges the current password and ends every
+// other session; the new password and its confirmation are only compared here.
+function ChangePasswordForm() {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setDone(false);
+    if (next !== confirm) {
+      setError("The new password and its confirmation do not match.");
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      await apiClient.changeOwnPassword(current, next);
+      setDone(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card profile-change-card" data-testid="profile-change-form">
+      <h3 className="card-title">Change password</h3>
+      <form className="profile-attach-form" onSubmit={onSubmit}>
+        {error && (
+          <p className="auth-error" data-testid="profile-change-error" role="alert">
+            {error}
+          </p>
+        )}
+        {done && (
+          <p className="auth-subtitle" data-testid="profile-change-done">
+            Password changed. You were signed out everywhere else.
+          </p>
+        )}
+        <label className="field">
+          <span className="field-label">Current password</span>
+          <input
+            className="field-input"
+            type="password"
+            data-testid="profile-change-current"
+            autoComplete="current-password"
+            value={current}
+            onChange={(e) => setCurrent(e.target.value)}
+            required
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">New password</span>
+          <input
+            className="field-input"
+            type="password"
+            data-testid="profile-change-new"
+            autoComplete="new-password"
+            value={next}
+            onChange={(e) => setNext(e.target.value)}
+            required
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Confirm new password</span>
+          <input
+            className="field-input"
+            type="password"
+            data-testid="profile-change-confirm"
+            autoComplete="new-password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            required
+          />
+        </label>
+        <button type="submit" className="auth-submit" data-testid="profile-change-submit" disabled={busy}>
+          Change password
+        </button>
+      </form>
+    </section>
   );
 }

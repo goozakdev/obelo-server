@@ -661,6 +661,11 @@ func Handler(deps Deps) http.Handler {
 	mux.HandleFunc("/auth/redirect/reauth/callback",
 		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleReauthRedirectCallback(deps))))
 
+	// POST /me/password: the caller changes their own Local password. See
+	// password_handlers.go.
+	mux.HandleFunc("/me/password",
+		requireMethod(http.MethodPost, requireAuth(deps.Auth, handleChangeOwnPassword(deps))))
+
 	// GET/PUT /me/marker-auto-skip: the caller's own auto-skip kinds (ADR-0065 §6).
 	// Any authenticated User, and only ever their own.
 	mux.HandleFunc("/me/marker-auto-skip",

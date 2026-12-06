@@ -2905,6 +2905,17 @@ export class ApiClient {
     });
   }
 
+  /** `POST /api/v1/me/password` — change the caller's own Local password. The
+   * current password is the proof (a wrong one is 403 `REAUTH_REQUIRED`); every
+   * other session of the User ends, this one stays. 204 No Content on success. */
+  async changeOwnPassword(currentPassword: string, newPassword: string, signal?: AbortSignal): Promise<void> {
+    await this.request<void>("/me/password", {
+      method: "POST",
+      body: { currentPassword, newPassword },
+      signal,
+    });
+  }
+
   /** `POST /api/v1/auth/redirect/reauth/start` — start a round trip that confirms
    * it is the caller through a redirect sign-in they already hold. */
   async startReauthRedirect(provider: string, signal?: AbortSignal): Promise<string> {

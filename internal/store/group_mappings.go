@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -303,6 +304,49 @@ func deleteSessionsForUser(db execer, userID string) error {
 		return fmt.Errorf("store: revoking approved device pairings: %w", err)
 	}
 	return nil
+}
+
+// SetPasswordEndingOtherSessions sets userID's password hash and ends every
+// session they hold but the kept ones, in one transaction: a failure leaves the
+// old password and every session as they were. keepTokenHash is the one bearer
+// token that survives; keepStreamSessions are the Playback sessions whose stream
+// tokens survive (the caller Device's, which the store cannot derive: a stream
+// token carries only its session id). Every other bearer, stream token and
+// approved-but-uncollected Device pairing of the User goes. ErrNotFound for an
+// unknown User.
+func (db *DB) SetPasswordEndingOtherSessions(userID, passwordHash, keepTokenHash string, keepStreamSessions []string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: changing password: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	if err != nil {
+		return fmt.Errorf("store: setting user password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM auth_tokens WHERE user_id = ? AND token_hash <> ?`, userID, keepTokenHash); err != nil {
+		return fmt.Errorf("store: revoking other sessions: %w", err)
+	}
+	q := `DELETE FROM stream_tokens WHERE user_id = ?`
+	args := []any{userID}
+	if len(keepStreamSessions) > 0 {
+		q += ` AND session_id NOT IN (?` + strings.Repeat(`,?`, len(keepStreamSessions)-1) + `)`
+		for _, id := range keepStreamSessions {
+			args = append(args, id)
+		}
+	}
+	if _, err := tx.Exec(q, args...); err != nil {
+		return fmt.Errorf("store: revoking stream tokens: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM device_auth_requests WHERE approved_user_id = ? AND state = 'approved'`, userID); err != nil {
+		return fmt.Errorf("store: revoking approved device pairings: %w", err)
+	}
+	return tx.Commit()
 }
 
 // ExternalIdentityCheck is one External identity as the periodic re-check sees

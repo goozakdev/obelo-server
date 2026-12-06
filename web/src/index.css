@@ -252,6 +252,18 @@ body {
   gap: 0.35rem;
 }
 
+/* Profile screen forms (change password, attach/reauth a Sign-in): the same
+   vertical rhythm the auth cards use, so label+input pairs don't run together. */
+.profile-attach-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.profile-change-card {
+  margin-bottom: 1.25rem;
+}
+
 .field-label {
   font-size: 0.85rem;
   color: var(--text-dim);
