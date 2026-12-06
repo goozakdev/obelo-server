@@ -7,7 +7,8 @@ import type { AlbumTracks, PlaylistSummary } from "../api/types";
 // itself, and the now-playing panel (art, title, lyrics). Driven against a faked
 // apiClient and a faked Queue.
 
-const { getTitle, getAlbumTracks, listPlaylists, getLyrics, appendPlaylistItem, queueState } = vi.hoisted(() => ({
+const { getTitle, getAlbumTracks, listPlaylists, listFavorites, getLyrics, appendPlaylistItem, queueState } = vi.hoisted(() => ({
+  listFavorites: vi.fn(),
   appendPlaylistItem: vi.fn(),
   getTitle: vi.fn(),
   getAlbumTracks: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock("../api/client", async () => {
       getTitle: (...a: unknown[]) => getTitle(...a),
       getAlbumTracks: (...a: unknown[]) => getAlbumTracks(...a),
       listPlaylists: (...a: unknown[]) => listPlaylists(...a),
+      listFavorites: (...a: unknown[]) => listFavorites(...a),
       getLyrics: (...a: unknown[]) => getLyrics(...a),
       appendPlaylistItem: (...a: unknown[]) => appendPlaylistItem(...a),
     },
@@ -107,6 +109,7 @@ beforeEach(() => {
   });
   getAlbumTracks.mockReset().mockResolvedValue(tracks);
   listPlaylists.mockReset().mockResolvedValue([]);
+  listFavorites.mockReset().mockResolvedValue([]);
   getLyrics.mockReset().mockResolvedValue(null);
   appendPlaylistItem.mockReset().mockResolvedValue(undefined);
   queueState.entries = [];
@@ -129,7 +132,7 @@ describe("Album page three-column layout", () => {
     renderPage();
     const favoritesTab = screen.getByTestId("album-tab-favorites");
     expect(favoritesTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("favorites-placeholder")).toBeInTheDocument();
+    expect(await screen.findByTestId("favorites-empty")).toBeInTheDocument();
     expect(screen.getByTestId("album-panel-queue")).toHaveAttribute("hidden");
     expect(listPlaylists).not.toHaveBeenCalled();
 

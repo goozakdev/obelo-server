@@ -134,12 +134,14 @@
   opacity: 0;
 }
 .music-theme .track-row:hover .track-toggle,
-.music-theme .track-row:focus-within .track-toggle,
+.music-theme .track-row:has(:focus-visible) .track-toggle,
+.music-theme .track-row:has([aria-expanded="true"]) .track-toggle,
 .music-theme .track-row.is-current .track-toggle {
   opacity: 1;
 }
 .music-theme .track-row:hover .track-number,
-.music-theme .track-row:focus-within .track-number,
+.music-theme .track-row:has(:focus-visible) .track-number,
+.music-theme .track-row:has([aria-expanded="true"]) .track-number,
 .music-theme .track-row.is-current .track-number {
   opacity: 0;
 }
@@ -191,6 +193,55 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Col 4 — the favorite heart beside the actions menu. */
+.music-theme .track-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* The favorite heart (album toolbar + track rows): outline until favorited,
+   filled once favorited. On a track row an unfavorited heart is hidden until the
+   row is hovered or focused (like the kebab); a favorited one stays visible. */
+.music-theme .favorite-heart {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.music-theme .favorite-heart:hover {
+  color: var(--accent);
+}
+.music-theme .favorite-heart.is-favorited {
+  color: var(--accent);
+}
+.music-theme .track-row .favorite-heart:not(.is-favorited) {
+  opacity: 0;
+}
+.music-theme .track-row:hover .favorite-heart,
+.music-theme .track-row:has(:focus-visible) .favorite-heart,
+.music-theme .track-row:has([aria-expanded="true"]) .favorite-heart {
+  opacity: 1;
+}
+/* Favorite Tracks page: every heart is favorited, so hide them all until the row
+   is hovered or keyboard-focused (a mouse click must not leave one showing). */
+.music-theme .track-row.favorite-track-row .favorite-heart {
+  opacity: 0;
+}
+.music-theme .track-row.favorite-track-row:hover .favorite-heart,
+.music-theme .track-row.favorite-track-row:has(:focus-visible) .favorite-heart {
+  opacity: 1;
+}
+.music-theme .album-controls .favorite-heart svg {
+  width: 28px;
+  height: 28px;
+}
+
 /* Col 4 — the "three dots" actions menu (dropdown + a playlists submenu). */
 .music-theme .track-menu {
   position: relative;
@@ -209,7 +260,8 @@
   opacity: 0;
 }
 .music-theme .track-row:hover .track-menu-toggle,
-.music-theme .track-row:focus-within .track-menu-toggle,
+.music-theme .track-row:has(:focus-visible) .track-menu-toggle,
+.music-theme .track-row:has([aria-expanded="true"]) .track-menu-toggle,
 .music-theme .track-menu-toggle[aria-expanded="true"] {
   opacity: 1;
 }
@@ -447,6 +499,51 @@ body:has(.now-playing-bar) .music-theme {
 .music-theme .music-playlist-link:hover {
   background: var(--surface-hover);
 }
+.music-theme .music-favorite-item {
+  position: relative;
+}
+.music-theme .music-favorite-link {
+  justify-content: flex-start;
+  align-items: center;
+  padding-right: 2.5rem;
+}
+.music-theme .music-favorite-art {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--surface-hover);
+}
+.music-theme .music-favorite-remove {
+  position: absolute;
+  top: 50%;
+  right: 0.4rem;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+.music-theme .music-favorite-item:hover .music-favorite-remove,
+.music-theme .music-favorite-item:has(:focus-visible) .music-favorite-remove {
+  opacity: 1;
+}
+.music-theme .music-favorites-heading {
+  margin: 0 0 1rem;
+  font-size: 1.5rem;
+}
+.music-theme .favorite-track-row .track-title {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.music-theme .music-favorite-sub {
+  display: block;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+}
 .music-theme .music-playlist-count {
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
@@ -503,7 +600,7 @@ body:has(.now-playing-bar) .music-theme {
    lines up with the row durations. */
 .music-theme .album-page .track-row,
 .music-theme .track-head {
-  grid-template-columns: 2.5rem minmax(0, 1fr) 4.5rem 2.5rem;
+  grid-template-columns: 2.5rem minmax(0, 1fr) 4.5rem 5rem;
 }
 .music-theme .track-head {
   display: grid;

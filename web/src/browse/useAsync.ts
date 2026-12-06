@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isAbort } from "../api/errors";
 import { errorMessage } from "../screens/errorMessage";
 
@@ -27,7 +27,12 @@ export type AsyncState<T> =
 export function useAsync<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   deps: ReadonlyArray<unknown>,
-  opts?: { keepPreviousData?: boolean },
+  opts?: {
+    keepPreviousData?: boolean;
+    /** With keepPreviousData: when a refetch fails, keep the data on screen if this
+     * returns true for (deps of the last successful load, current deps). */
+    keepOnError?: (lastReady: ReadonlyArray<unknown>, next: ReadonlyArray<unknown>) => boolean;
+  },
 ): AsyncState<T> {
   // The state is tagged with the deps it was produced for. The loading switch
   // happens inside an effect, so for one render after a deps change the stored
@@ -38,6 +43,7 @@ export function useAsync<T>(
     state: LOADING,
   });
   const keepPrevious = opts?.keepPreviousData ?? false;
+  const lastReadyDeps = useRef<ReadonlyArray<unknown> | null>(null);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -51,10 +57,19 @@ export function useAsync<T>(
     void (async () => {
       try {
         const data = await fn(ctrl.signal);
-        if (!ctrl.signal.aborted) setSnap({ deps, state: { status: "ready", data } });
+        if (!ctrl.signal.aborted) {
+          lastReadyDeps.current = deps;
+          setSnap({ deps, state: { status: "ready", data } });
+        }
       } catch (err) {
         if (ctrl.signal.aborted || isAbort(err)) return;
-        setSnap({ deps, state: { status: "error", message: errorMessage(err) } });
+        const last = lastReadyDeps.current;
+        const keep = keepPrevious && last !== null && (opts?.keepOnError?.(last, deps) ?? false);
+        setSnap((prev) =>
+          keep && prev.state.status === "ready"
+            ? { deps, state: prev.state }
+            : { deps, state: { status: "error", message: errorMessage(err) } },
+        );
       }
     })();
     return () => ctrl.abort();

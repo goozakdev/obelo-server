@@ -37,6 +37,10 @@ _Avoid_: Smart list, Rule-based collection, Dynamic collection, Smart playlist.
 A User-owned, ordered list of Titles of a single media kind, for sequential playback. Manual in v1. A Playlist can be loaded *into* the Queue (the ephemeral, in-session playback list) — but the two are distinct: a Playlist is the saved, owned, persisted list a Queue can be built from.
 _Avoid_: Collection.
 
+**Favorite**:
+A User's private mark on a music Album or Track, toggled by a heart. Not a Playlist: it has no order the User sets and is not a queue source — the list is newest-favorited first, Albums and Tracks mixed. Favoriting an Album does not favorite its Tracks. A Favorite is hidden, not deleted, while its Library is outside the User's access.
+_Avoid_: Like, Star, Bookmark.
+
 ## Physical / logical split
 
 **Title**:

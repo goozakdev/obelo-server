@@ -20,6 +20,8 @@ import { formatTimecode } from "../time";
 import { ReleaseTypeBadge } from "./ReleaseTypeBadge";
 import TrackActionsMenu from "./TrackActionsMenu";
 import AlbumCover from "./AlbumCover";
+import FavoriteHeart from "./FavoriteHeart";
+import { useMusicFavoritesVersion } from "./MusicLayoutContext";
 import { useTrackPlaylists, type TrackPlaylists } from "./useTrackPlaylists";
 
 // The Album detail screen (tv-music issue 03 / PRD user story 27): GET
@@ -39,6 +41,8 @@ import { useTrackPlaylists, type TrackPlaylists } from "./useTrackPlaylists";
 // Stable empty list so `play` keeps its identity before the album has loaded.
 const NO_TRACKS: TrackSummary[] = [];
 
+const FAVORITE_ERROR = "Couldn’t update favorites. Try again.";
+
 export default function AlbumDetailScreen() {
   const { albumId = "" } = useParams();
   // Keyed on the id so a new album starts from a clean slate (loading state, no
@@ -57,12 +61,19 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const playlistChoices = useTrackPlaylists();
+  // Bumped when a heart is toggled anywhere (e.g. the rail), so ours follow.
+  const favoritesVersion = useMusicFavoritesVersion();
   const state = useAsync(
     (signal) => apiClient.getAlbumTracks(albumId, signal),
-    [albumId, reloadKey],
+    [albumId, reloadKey, favoritesVersion],
     // Keep the detail mounted through a post-edit reload so the Fix-info picker's
     // cascade summary survives (item-editing/05).
-    { keepPreviousData: true },
+    // A failed refetch caused only by a favorites bump keeps the page; the initial
+    // load and the edit/scan reload (reloadKey) still surface the error.
+    {
+      keepPreviousData: true,
+      keepOnError: (last, next) => last[0] === next[0] && last[1] === next[1],
+    },
   );
 
   // An Album returns to its Artist; until the detail loads, fall back to Home.
@@ -210,6 +221,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               {albumPlaying ? "❚❚" : "▶"}
             </button>
           )}
+          <FavoriteHeart
+            itemId={state.data.album.id}
+            initial={state.data.album.isFavorite ?? false}
+            testId="album-favorite"
+            onError={() => setRefusal(FAVORITE_ERROR)}
+          />
           {isAdmin && (
             <div className="detail-actions" data-testid="detail-actions">
               <EditItemDialog
@@ -313,6 +330,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                     onPlayNext={() => playNext(track)}
                     onAddToQueue={() => addToQueue(track)}
                     onNotice={setNotice}
+                    onFavoriteError={() => setRefusal(FAVORITE_ERROR)}
                   />
                 ))}
               </ul>
@@ -336,6 +354,7 @@ function TrackRow({
   onPlayNext,
   onAddToQueue,
   onNotice,
+  onFavoriteError,
 }: {
   track: TrackSummary;
   artistId: string;
@@ -348,6 +367,7 @@ function TrackRow({
   onPlayNext: () => void;
   onAddToQueue: () => void;
   onNotice: (message: string) => void;
+  onFavoriteError: () => void;
 }) {
   const navigate = useNavigate();
   const isPlaying = isCurrent && playing;
@@ -414,16 +434,24 @@ function TrackRow({
         {length}
       </div>
 
-      {/* Col 4: the actions menu. */}
-      <TrackActionsMenu
-        trackId={track.id}
-        trackTitle={track.title}
-        playlistChoices={playlistChoices}
-        onPlayNext={onPlayNext}
-        onAddToQueue={onAddToQueue}
-        onEdit={() => navigate(`/music/tracks/${track.id}`)}
-        onNotice={onNotice}
-      />
+      {/* Col 4: the favorite heart, then the actions menu. */}
+      <div className="track-actions">
+        <FavoriteHeart
+          itemId={track.id}
+          initial={track.isFavorite ?? false}
+          testId="track-favorite"
+          onError={onFavoriteError}
+        />
+        <TrackActionsMenu
+          trackId={track.id}
+          trackTitle={track.title}
+          playlistChoices={playlistChoices}
+          onPlayNext={onPlayNext}
+          onAddToQueue={onAddToQueue}
+          onEdit={() => navigate(`/music/tracks/${track.id}`)}
+          onNotice={onNotice}
+        />
+      </div>
     </li>
   );
 }

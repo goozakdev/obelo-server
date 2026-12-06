@@ -67,6 +67,17 @@ type ExportReader interface {
 	ExportLibrary(libraryID string, after store.ExportCursor, limit int) (store.ExportPage, error)
 }
 
+// FavoritesStore is the per-User Favorites persistence (music Albums + Tracks).
+// *store.DB satisfies it. May be nil in narrow unit tests, and the routes then
+// answer 503.
+type FavoritesStore interface {
+	FavoriteTarget(id string, filter store.AccessFilter) (store.FavoriteKind, error)
+	AddFavorite(userID string, kind store.FavoriteKind, id string) error
+	RemoveFavorite(userID, id string) error
+	FavoriteStates(userID string, ids []string) (map[string]bool, error)
+	ListFavorites(userID string, filter store.AccessFilter) ([]store.Favorite, error)
+}
+
 // ScanScopeResolver resolves a Targeted scan's on-disk scope from a browsable
 // entity (ADR-0030): the entity's Library (roots + kind), display label, and
 // present File paths. *store.DB satisfies it. May be nil in narrow unit tests
@@ -143,6 +154,8 @@ type Deps struct {
 	// Export is the Library Export's reader (GET /libraries/{id}/export,
 	// ADR-0056 §4). *store.DB satisfies it; nil in narrow unit tests.
 	Export ExportReader
+	// Favorites is the per-User Favorites store; nil in narrow unit tests.
+	Favorites FavoritesStore
 	// LinkedLibrary reports whether a Library on this Server is itself a mirror of
 	// somebody else's (ADR-0056 §1) — the one thing the Export refuses to serve,
 	// because sharing does not travel (ADR-0054 §4, ADR-0056 §7). It is a hook
@@ -561,6 +574,14 @@ func Handler(deps Deps) http.Handler {
 		requireAuth(deps.Auth, handlePlaylistsCollection(deps)))
 	mux.HandleFunc("/playlists/",
 		requireAuth(deps.Auth, handlePlaylistSubtree(deps)))
+
+	// Favorites: per-User marks on music Albums and Tracks. Authenticated; every
+	// route acts on the caller's own list. `/favorites` lists, `/favorites/{id}`
+	// adds (PUT) or removes (DELETE) — {id} is an Album id or a Track Title id.
+	mux.HandleFunc("/favorites",
+		requireMethod(http.MethodGet, requireAuth(deps.Auth, requireScope(deps.Access, handleListFavorites(deps)))))
+	mux.HandleFunc("/favorites/",
+		requireAuth(deps.Auth, handleFavoriteSubtree(deps)))
 
 	// Watchlist (watchlist 01): the per-User system Playlist, addressed by NAME
 	// rather than id — the server resolves (and lazily seeds) "the caller's

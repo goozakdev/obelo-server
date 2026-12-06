@@ -1762,6 +1762,8 @@ export interface AlbumRaw extends LinkedMarks {
   // Edit-item surface (item-editing/02): on the Album DETAIL only.
   lockedFields?: string[];
   enrichmentOverride?: EntityEnrichmentOverride;
+  /** The caller has favorited this Album — on the Album DETAIL only. */
+  isFavorite?: boolean;
 }
 
 /** An Album with holes filled. */
@@ -1786,6 +1788,8 @@ export interface Album extends LinkedMarks {
   /** Locked fields + active Enrichment override (item-editing/02), on the detail. */
   lockedFields?: string[];
   enrichmentOverride?: EntityEnrichmentOverride;
+  /** The caller has favorited this Album (detail only; false elsewhere). */
+  isFavorite?: boolean;
 }
 
 /** Raw `GET /artists/{id}/albums` response: the Artist plus its Albums. */
@@ -1817,6 +1821,8 @@ export interface TrackSummaryRaw extends LinkedMarks {
   // tag title was sparse; overview is the track synopsis.
   overview?: string;
   enrichmentStatus?: EnrichmentStatus;
+  /** The caller has favorited this Track. */
+  isFavorite?: boolean;
 }
 
 /** A Track summary with holes filled — one row in an Album's track list. */
@@ -1834,6 +1840,29 @@ export interface TrackSummary extends LinkedMarks {
   /** Enriched synopsis, "" when un-enriched. */
   overview: string;
   enrichmentStatus?: EnrichmentStatus;
+  /** The caller has favorited this Track. Optional so fixtures predating
+   * Favorites still type-check; the normalizer always fills it. */
+  isFavorite?: boolean;
+}
+
+/** One entry of `GET /favorites`: a favorited Album or Track, with enough context
+ * for the music rail to render and link it. Cover art is the (parent) Album's. */
+export interface Favorite {
+  kind: "album" | "track";
+  /** The Album id or the Track's Title id. */
+  id: string;
+  title: string;
+  artistId: string;
+  artistName: string;
+  albumId: string;
+  albumTitle: string;
+  hasArtwork: boolean;
+  artworkVersion?: string;
+}
+
+/** Raw `GET /favorites` response. */
+export interface FavoritesResponseRaw {
+  favorites?: Favorite[];
 }
 
 /** Raw `GET /albums/{id}/tracks` response: the Album plus its Tracks. */
