@@ -235,3 +235,5 @@ taking that lock.
 > version, never downgraded. On a development build Bundled plugins are unsigned and have no
 > recorded key: an upload upgrade of one is an ordinary no-key upgrade, always previewed with an
 > author-cannot-be-confirmed warning, and makes it an Admin-origin plugin, which boot leaves alone.
+
+> **Amended (LRCLIB, 2026-12-06):** LRCLIB ships as a Bundled Lyric provider (`plugins/lrclib`, keyless). Because it needs no key it would otherwise ask the moment anyone opened a track's lyrics, so every Lyric provider ask is gated on the Enrichment consent of ADR-0032, read at each ask: declined or unanswered means no provider is called and no miss is remembered, and a later grant takes effect with no restart. The consent copy names LRCLIB. The Admin's per-plugin enable switch turns it off independently of consent.

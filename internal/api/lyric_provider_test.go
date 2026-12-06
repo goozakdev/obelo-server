@@ -158,7 +158,7 @@ func lyricsFixtureRoot(t *testing.T) string {
 // lyricProviderServer installs one Lyric provider per source under the given
 // ids, scans the fixture library, and returns the server, an Admin token, the
 // Library, the album folder and the track ids keyed by title.
-func lyricProviderServer(t *testing.T, providers map[string]*lyricSource) (*testharness.Server, string, string, string, map[string]string) {
+func lyricProviderServer(t *testing.T, providers map[string]*lyricSource, opts ...testharness.Option) (*testharness.Server, string, string, string, map[string]string) {
 	t.Helper()
 	dataDir := t.TempDir()
 	// Each source is the plugin's manifest default on 127.0.0.1, which the fetch
@@ -171,8 +171,11 @@ func lyricProviderServer(t *testing.T, providers map[string]*lyricSource) (*test
 	album := fetchedLyricsFixture(t)
 	root := filepath.Dir(filepath.Dir(album))
 
-	srv := testharness.New(t, testharness.WithDataDir(dataDir), testharness.WithPluginFetchesExemptAt(sources...))
+	srv := testharness.New(t, append([]testharness.Option{
+		testharness.WithDataDir(dataDir), testharness.WithPluginFetchesExemptAt(sources...),
+	}, opts...)...)
 	token := adminToken(t, srv)
+	switchBundledLyricsOff(t, srv, token)
 	libID := createMusicLibrary(t, srv, token, root)
 	scanLib(t, srv, token, libID, "")
 
@@ -189,6 +192,16 @@ func lyricProviderServer(t *testing.T, providers map[string]*lyricSource) (*test
 		t.Fatalf("tracks = %v, want all four fixtures filed", tracks)
 	}
 	return srv, token, libID, album, tracks
+}
+
+// switchBundledLyricsOff is the Admin's switch on the Bundled LRCLIB plugin. It
+// ships enabled and keyless, so a suite that opens lyrics would otherwise ask the
+// real lrclib.net; the suites here are about their own stand-in providers.
+func switchBundledLyricsOff(t *testing.T, srv *testharness.Server, token string) {
+	t.Helper()
+	if status, body := srv.JSON(http.MethodPost, "/api/v1/settings/plugins/lrclib/disable", token, nil, nil); status != http.StatusOK {
+		t.Fatalf("disabling lrclib = %d %s", status, body)
+	}
 }
 
 func assertFetched(t *testing.T, got lyricsResp, kind string) {
@@ -427,5 +440,80 @@ func TestLyricProviderSettingsRefuseAnUnknownSlug(t *testing.T) {
 		map[string]any{"order": []string{"nobody"}}, nil)
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("PUT with an unknown slug = %d %s, want 422", status, body)
+	}
+}
+
+// lyricProviderSlugs is the Lyric providers GET /settings/lyric-providers lists:
+// the ones registered, which is to say the ones the host would ask.
+func lyricProviderSlugs(t *testing.T, srv *testharness.Server, token string) []string {
+	t.Helper()
+	var resp struct {
+		Providers []struct {
+			Slug string `json:"slug"`
+		} `json:"providers"`
+	}
+	if status, body := srv.AuthGET("/api/v1/settings/lyric-providers", token, &resp); status != http.StatusOK {
+		t.Fatalf("GET lyric-providers = %d %s", status, body)
+	}
+	var slugs []string
+	for _, p := range resp.Providers {
+		slugs = append(slugs, p.Slug)
+	}
+	return slugs
+}
+
+// TestTheBundledLyricProviderFollowsTheAdminsSwitch: LRCLIB is a Lyric provider
+// the Admin can switch off on the Plugins screen, and a switched-off Plugin is
+// not registered, so no open can ask it (ADR-0058; the lyricfetch Service asks
+// only registered providers). Its own source is fixed to lrclib.net, so the
+// proof is the registration, beside TestEveryProviderMissingIsCached... which
+// proves a switched-off provider is never asked.
+func TestTheBundledLyricProviderFollowsTheAdminsSwitch(t *testing.T) {
+	t.Parallel()
+	srv, token, _, _, _ := lyricProviderServer(t, map[string]*lyricSource{"example-lyrics": newLyricSource(t, nil)})
+	if got := lyricProviderSlugs(t, srv, token); !reflect.DeepEqual(got, []string{"example-lyrics"}) {
+		t.Fatalf("with LRCLIB switched off the Lyric providers are %v, want only example-lyrics", got)
+	}
+	if status, body := srv.JSON(http.MethodPost, "/api/v1/settings/plugins/lrclib/enable", token, nil, nil); status != http.StatusOK {
+		t.Fatalf("enabling lrclib = %d %s", status, body)
+	}
+	if got := lyricProviderSlugs(t, srv, token); !reflect.DeepEqual(got, []string{"lrclib", "example-lyrics"}) {
+		t.Fatalf("with LRCLIB switched on the Lyric providers are %v, want lrclib then example-lyrics", got)
+	}
+	switchBundledLyricsOff(t, srv, token)
+	if got := lyricProviderSlugs(t, srv, token); !reflect.DeepEqual(got, []string{"example-lyrics"}) {
+		t.Fatalf("after switching LRCLIB off again the Lyric providers are %v, want only example-lyrics", got)
+	}
+}
+
+// TestNoLyricProviderIsAskedWithoutEnrichmentConsent (ADR-0032): with consent
+// declined an open asks nobody and remembers no miss; granting it takes effect on
+// the next open with no restart, and declining again stops further asks.
+func TestNoLyricProviderIsAskedWithoutEnrichmentConsent(t *testing.T) {
+	t.Parallel()
+	src := newLyricSource(t, syncedAnswer(0, "Consented"))
+	srv, token, _, _, tracks := lyricProviderServer(t, map[string]*lyricSource{"example-lyrics": src},
+		testharness.WithEnrichmentConsent(false))
+	id := tracks["Nothing Local"]
+
+	if got := readLyrics(t, srv, token, id); got.Lyrics != nil {
+		t.Fatalf("declined: lyrics = %+v, want null", *got.Lyrics)
+	}
+	if n := src.askedAbout("Nothing Local"); n != 0 {
+		t.Fatalf("declined: the source was asked %d times, want 0", n)
+	}
+
+	putConsent(t, srv, token, true)
+	assertFetched(t, readLyrics(t, srv, token, id), "synced")
+	if n := src.askedAbout("Nothing Local"); n != 1 {
+		t.Fatalf("granted: the source was asked %d times, want 1 (the declined open left no miss)", n)
+	}
+
+	putConsent(t, srv, token, false)
+	if got := readLyrics(t, srv, token, tracks["Plain Local"]); got.Lyrics == nil || got.Lyrics.Source != "local" {
+		t.Fatalf("declined again: lyrics = %+v, want the Local ones", got.Lyrics)
+	}
+	if n := src.askedAbout("Plain Local"); n != 0 {
+		t.Fatalf("declined again: the source was asked %d times about another track, want 0", n)
 	}
 }

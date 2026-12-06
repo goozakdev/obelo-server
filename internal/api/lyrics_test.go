@@ -189,6 +189,7 @@ func lyricsServerAt(t *testing.T, root string) (*testharness.Server, string, str
 	t.Helper()
 	srv := testharness.New(t)
 	token := adminToken(t, srv)
+	switchBundledLyricsOff(t, srv, token)
 	libID := createMusicLibrary(t, srv, token, root)
 	scanLib(t, srv, token, libID, "")
 

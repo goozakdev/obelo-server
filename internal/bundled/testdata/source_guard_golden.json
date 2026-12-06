@@ -1,38 +1,42 @@
 {
   "anidb": {
-    "version": "1.0.22",
-    "hash": "9f214080dc3d76b8ed5dd4f71d0f794df5db71d88d740a855b9be328d1793f9d"
+    "version": "1.0.23",
+    "hash": "b79e479f83801254d90482502512478b24f4a692adc948f39be595b1e4d15616"
   },
   "fanarttv": {
-    "version": "1.0.22",
-    "hash": "26f2451093870848cd9c88e383f3ef1d61c70d8a5ac102dda9955dac519f7b07"
+    "version": "1.0.23",
+    "hash": "6534af94f59621bd9d155fe88fbef6bcce7e609946e15eebe1b935137f946035"
+  },
+  "lrclib": {
+    "version": "1.0.21",
+    "hash": "351fb5d605e90ba813dcbd2ef99e6213e7a81cdba6570aec2f5709491e35cb4f"
   },
   "musicbrainz": {
-    "version": "1.1.21",
-    "hash": "15432a7594e9ee3ba974030a102190599c7601dd841a3a515122a42a9ebaed8f"
+    "version": "1.1.22",
+    "hash": "0b2668fd45052b0f73bdcbe8178bf3f4ebc40b3640470d84833f9e6902daab28"
   },
   "oidc": {
-    "version": "1.0.18",
-    "hash": "3dfe06f69a1673d7613c64ddf90618d553ce56d70bb78e90299172ae772ab357"
+    "version": "1.0.19",
+    "hash": "2456a8db18375970961a6b276912fb1c19d0639d3b2ae966b5a47f743a6ca489"
   },
   "omdb": {
-    "version": "1.0.21",
-    "hash": "d9bbab9d4accb7145ba66e770b85251e9000d1efab76763507810d5a54a84bee"
+    "version": "1.0.22",
+    "hash": "c27045798accc4d2cb3bec13dc12eae4484f25f9a8a0e0c69bca3df9d50136bf"
   },
   "opensubtitles": {
-    "version": "1.0.21",
-    "hash": "875f60a402d4835df758e1ce6b6ceb6f8c6e8a901c2814cd5002a4764cddaec5"
+    "version": "1.0.22",
+    "hash": "a4ec2077050ddbd3d1329482ae74e0c45f58cc64c4083c4aa4df74e56b2b4935"
   },
   "theaudiodb": {
-    "version": "1.0.21",
-    "hash": "acac27eea354427e8eaff56311d464f0eb1642d490cd90a13fe175ad7d5e08ec"
+    "version": "1.0.22",
+    "hash": "12ab956f7c18af82bd74c46c2ba69d0c7d95603d4183760a2bebe431b9f6a7f6"
   },
   "thetvdb": {
-    "version": "1.0.21",
-    "hash": "a368e0a71679af861f8f9d3cb3169b2ba70f64ef30c654b9d73f98c43aece003"
+    "version": "1.0.22",
+    "hash": "3ab3e288ccb82a8f5139f7f9e7f73e1e938afba841cb0067ad0d20a2bef9529c"
   },
   "tmdb": {
-    "version": "1.0.21",
-    "hash": "5a5313bf72e06ac678d35457cec86bfad54843e5a2ac0b34f7154adc656de7a1"
+    "version": "1.0.22",
+    "hash": "beaeff188e245343f138256a77a03ad92c45bc3b1a95a4075fb147e4d76c7589"
   }
 }

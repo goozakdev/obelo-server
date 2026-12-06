@@ -29,6 +29,9 @@ type memStore struct {
 	rejected map[string][]string
 	order    []string
 	writes   int
+	// consent is the Enrichment consent decision; nil reads as granted, so a test
+	// that is not about consent asks as it always did.
+	consent *store.EnrichmentConsent
 }
 
 func newMemStore() *memStore {
@@ -51,6 +54,13 @@ func (m *memStore) WriteFetchedLyrics(id string, f store.FetchedLyrics) error {
 	m.writes++
 	m.fetched[id] = f
 	return nil
+}
+
+func (m *memStore) EnrichmentConsent() (store.EnrichmentConsent, error) {
+	if m.consent == nil {
+		return store.EnrichmentConsent{Decided: true, Granted: true}, nil
+	}
+	return *m.consent, nil
 }
 
 func (m *memStore) LyricProviderOrder() ([]string, error) { return m.order, nil }
@@ -489,6 +499,11 @@ func (s syncStore) FetchedLyrics(id string) (store.FetchedLyrics, bool, error) {
 func (s syncStore) WriteFetchedLyrics(id string, f store.FetchedLyrics) error {
 	defer s.lock()()
 	return s.m.WriteFetchedLyrics(id, f)
+}
+
+func (s syncStore) EnrichmentConsent() (store.EnrichmentConsent, error) {
+	defer s.lock()()
+	return s.m.EnrichmentConsent()
 }
 
 func (s syncStore) LyricProviderOrder() ([]string, error) {
@@ -1412,5 +1427,63 @@ func TestATimedOutCallIsAFailureNotAMiss(t *testing.T) {
 	if a, ok := open(t, svc, track()); !ok || a.Lyrics.Kind != lyrics.Synced || p.count() != 2 {
 		t.Fatalf("next open = %+v (found %v), provider asked %d times; want it asked again and its answer kept",
 			a, ok, p.count())
+	}
+}
+
+// --- Enrichment consent (ADR-0032) ---------------------------------------------
+
+// TestNoProviderIsAskedWithoutEnrichmentConsent: declined and unanswered both
+// ask nobody, remember nothing (so no miss either), and still show Local lyrics.
+func TestNoProviderIsAskedWithoutEnrichmentConsent(t *testing.T) {
+	for name, c := range map[string]store.EnrichmentConsent{
+		"declined":   {Decided: true, Granted: false},
+		"unanswered": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, reg := newMemStore(), pluginapi.NewRegistry()
+			st.consent = &c
+			st.local["t1"] = lyrics.Lyrics{Kind: lyrics.Plain, Text: "local words"}
+			p := &fakeProvider{slug: "lrclib", resp: synced(track().DurationMs, "Fetched")}
+			register(reg, p)
+			a, ok := open(t, lyricfetch.New(st, reg), track())
+			if !ok || a.Source != lyricfetch.SourceLocal {
+				t.Fatalf("answer = %+v (found %v), want the Local lyrics", a, ok)
+			}
+			if p.calls != 0 || st.writes != 0 {
+				t.Fatalf("provider asked %d times, %d writes; want 0 and 0", p.calls, st.writes)
+			}
+		})
+	}
+}
+
+// TestGrantedEnrichmentConsentAsksTheProvider is the other side of the gate.
+func TestGrantedEnrichmentConsentAsksTheProvider(t *testing.T) {
+	st, reg := newMemStore(), pluginapi.NewRegistry()
+	st.consent = &store.EnrichmentConsent{Decided: true, Granted: true}
+	p := &fakeProvider{slug: "lrclib", resp: synced(track().DurationMs, "Fetched")}
+	register(reg, p)
+	if a, ok := open(t, lyricfetch.New(st, reg), track()); !ok || a.Source != lyricfetch.SourceFetched || p.calls != 1 {
+		t.Fatalf("answer = %+v (found %v), asked %d times; want the fetched answer from one ask", a, ok, p.calls)
+	}
+}
+
+// TestConsentIsReadAtEveryOpen: one Service, consent flipped between opens. A
+// decline asks nothing and leaves no miss behind, so granting later still asks.
+func TestConsentIsReadAtEveryOpen(t *testing.T) {
+	st, reg := newMemStore(), pluginapi.NewRegistry()
+	st.consent = &store.EnrichmentConsent{Decided: true, Granted: false}
+	p := &fakeProvider{slug: "lrclib", resp: synced(track().DurationMs, "Fetched")}
+	register(reg, p)
+	svc := lyricfetch.New(st, reg)
+	if _, ok := open(t, svc, track()); ok || p.calls != 0 {
+		t.Fatalf("declined: found %v, asked %d times; want neither", ok, p.calls)
+	}
+	st.consent = &store.EnrichmentConsent{Decided: true, Granted: true}
+	if a, ok := open(t, svc, track()); !ok || a.Source != lyricfetch.SourceFetched || p.calls != 1 {
+		t.Fatalf("granted: answer %+v (found %v), asked %d times; want the fetched answer from one ask", a, ok, p.calls)
+	}
+	st.consent = &store.EnrichmentConsent{Decided: true, Granted: false}
+	if _, ok := open(t, svc, track()); !ok || p.calls != 1 {
+		t.Fatalf("declined again: found %v, asked %d times; want the remembered answer and no new ask", ok, p.calls)
 	}
 }

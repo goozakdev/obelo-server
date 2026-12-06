@@ -1,0 +1,21 @@
+{
+  "id": "lrclib",
+  "name": "LRCLIB",
+  "version": "1.0.21",
+  "apiVersion": 1,
+  "description": "Community lyrics database. Finds synced and plain lyrics by artist, title and length; needs no account or key.",
+  "docsUrl": "https://lrclib.net/docs",
+  "provides": [
+    {
+      "kind": "lyric-provider",
+      "kinds": ["music"],
+      "callBudgetMillis": 30000
+    }
+  ],
+  "network": {
+    "hosts": ["lrclib.net"]
+  },
+  "settings": {
+    "defaultUrl": "https://lrclib.net/api"
+  }
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiClient } from "../api/client";
 import type { EnrichmentConsentState, MetadataCredentialSource } from "../api/types";
-import { METADATA_SERVICES } from "./metadataConsentCopy";
+import { LYRICS_SERVICE, METADATA_SERVICES } from "./metadataConsentCopy";
 
 // The Admin settings toggle for first-run Enrichment consent (ADR-0032) — the
 // always-available counterpart to the first-run prompt. It reads the current
@@ -81,7 +81,7 @@ export default function EnrichmentConsentControl({
           disabled={saving || state === null}
         />{" "}
         Allow Obelo to contact {METADATA_SERVICES} for posters, descriptions,
-        cast, and artwork
+        cast, and artwork, and to fetch lyrics from {LYRICS_SERVICE}
       </label>
       <p className="field-hint" data-testid="enrichment-consent-state" data-state={state ?? "loading"}>
         {state === null
