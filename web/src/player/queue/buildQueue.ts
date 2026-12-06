@@ -1,7 +1,9 @@
 import type { ApiClient } from "../../api/client";
 import type {
+  Album,
   EpisodeSummary,
   TitleSummary,
+  TrackContext,
   TrackSummary,
 } from "../../api/types";
 import { entriesFromTitles, entryFromTitle, type QueueEntry } from "./model";
@@ -60,11 +62,25 @@ export function buildSingleQueue(title: TitleSummary): QueueEntry[] {
 // `TitleSummary` defaults — year 0, not ambiguous, no genres). The id/kind/title
 // + watch state (resume/watched) the player reads carry straight across.
 
+/** The {@link TrackContext} of a Track on `album` — what the Queue row needs to show
+ * the album cover. Only what the Album already carries; no field is invented. */
+export function albumTrackContext(album: Album): TrackContext {
+  return {
+    artistId: album.artistId,
+    artistName: album.artistName,
+    albumId: album.id,
+    albumTitle: album.title,
+    albumYear: album.year || undefined,
+    albumArtworkVersion: album.artworkVersion,
+  };
+}
+
 /** Map an Album {@link TrackSummary} to the {@link TitleSummary} a Queue entry
  * carries (a Track is a playable Title like any other). Exported so a Play
  * affordance on a Track row can build the single-Title fallback from the row it
- * already has. */
-export function trackToSummary(t: TrackSummary): TitleSummary {
+ * already has. Pass `track` (the album context) when the caller knows it: the Queue
+ * row then shows the album cover without a lookup. */
+export function trackToSummary(t: TrackSummary, track?: TrackContext): TitleSummary {
   return {
     id: t.id,
     kind: t.kind,
@@ -76,6 +92,7 @@ export function trackToSummary(t: TrackSummary): TitleSummary {
     watched: t.watched,
     genres: [],
     enrichmentStatus: t.enrichmentStatus,
+    ...(track ? { track } : {}),
   };
 }
 
@@ -110,10 +127,11 @@ export async function buildAlbumQueue(
   fromTrackId: string,
   signal?: AbortSignal,
 ): Promise<QueueEntry[]> {
-  const { tracks } = await client.getAlbumTracks(albumId, signal);
+  const { album, tracks } = await client.getAlbumTracks(albumId, signal);
   const i = tracks.findIndex((t) => t.id === fromTrackId);
   const fromHere = i < 0 ? tracks : tracks.slice(i);
-  return entriesFromTitles(fromHere.map(trackToSummary));
+  const ctx = albumTrackContext(album);
+  return entriesFromTitles(fromHere.map((t) => trackToSummary(t, ctx)));
 }
 
 /** The slice of the Queue store a build helper resolves entries INTO. A

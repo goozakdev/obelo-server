@@ -134,6 +134,10 @@ type albumJSON struct {
 	// linked row — including the search group, where an Album has no Artist beside
 	// it to inherit the name from.
 	LinkedServer string `json:"linkedServer,omitempty"`
+	// IsFavorite is whether the calling User has favorited this Album. Set on the
+	// Album DETAIL only (a pointer so an explicit false is still sent there);
+	// absent on the Artist's album list and search groups.
+	IsFavorite *bool `json:"isFavorite,omitempty"`
 }
 
 type albumsResponse struct {
@@ -202,6 +206,8 @@ type trackSummaryJSON struct {
 	// LinkedServer names the sharing Server (ADR-0056 §6). Present only on a
 	// linked row.
 	LinkedServer string `json:"linkedServer,omitempty"`
+	// IsFavorite is whether the calling User has favorited this Track.
+	IsFavorite bool `json:"isFavorite"`
 }
 
 type tracksResponse struct {
@@ -460,6 +466,14 @@ func handleAlbumTracks(deps Deps) http.HandlerFunc {
 		// Per-Track durations decorate the list so each row can show its length; a
 		// lookup failure degrades to no durations rather than failing the listing.
 		durations, _ := svc.TrackDurations(album.ID)
+		// Favorite state for the Album and every Track in one read; a lookup failure
+		// degrades to "not favorited" rather than failing the listing.
+		var favorites map[string]bool
+		if deps.Favorites != nil {
+			favorites, _ = deps.Favorites.FavoriteStates(ident.User.ID, append(ids, album.ID))
+		}
+		albumFav := favorites[album.ID]
+		albumJS.IsFavorite = &albumFav
 		out := tracksResponse{
 			Album:  albumJS,
 			Tracks: make([]trackSummaryJSON, 0, len(tracks)),
@@ -467,6 +481,7 @@ func handleAlbumTracks(deps Deps) http.HandlerFunc {
 		for _, t := range tracks {
 			ts := toTrackSummary(t, states[t.ID], linked)
 			ts.DurationMs = durations[t.ID]
+			ts.IsFavorite = favorites[t.ID]
 			out.Tracks = append(out.Tracks, ts)
 		}
 		writeJSON(w, http.StatusOK, out)

@@ -1333,6 +1333,7 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 		TitleCounts:   db,
 		ScanScope:     db,
 		Export:        db,
+		Favorites:     db,
 		Links:         linkSvc,
 		Mirror:        db,
 		// The Export refuses a Library this Server itself mirrored: sharing does not

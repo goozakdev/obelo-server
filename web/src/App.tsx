@@ -36,6 +36,7 @@ const MusicLayout = lazy(() => import("./music/MusicLayout"));
 const MusicLibraryScreen = lazy(() => import("./music/MusicLibraryScreen"));
 const ArtistDetailScreen = lazy(() => import("./music/ArtistDetailScreen"));
 const AlbumDetailScreen = lazy(() => import("./music/AlbumDetailScreen"));
+const FavoriteTracksScreen = lazy(() => import("./music/FavoriteTracksScreen"));
 const TrackDetailScreen = lazy(() => import("./music/TrackDetailScreen"));
 
 // App is the router root (issue 02): auth/first-run + the role gate + a minimal
@@ -205,6 +206,7 @@ export default function App() {
             <Route path="/music/artists/:artistId" element={<ArtistDetailScreen />} />
             <Route path="/music/albums/:albumId" element={<AlbumDetailScreen />} />
             <Route path="/music/tracks/:titleId" element={<TrackDetailScreen />} />
+            <Route path="/music/favorites" element={<FavoriteTracksScreen />} />
           </Route>
           {/* An Online source's page (ADR-0068): reached from its Home tile. */}
           <Route

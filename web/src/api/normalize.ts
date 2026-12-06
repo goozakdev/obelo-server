@@ -655,6 +655,7 @@ function normalizeAlbum(raw: AlbumRaw): Album {
     enrichmentStatus: raw.enrichmentStatus,
     lockedFields: raw.lockedFields,
     enrichmentOverride: raw.enrichmentOverride,
+    isFavorite: raw.isFavorite ?? false,
     ...linkedMarks(raw),
   };
 }
@@ -680,6 +681,7 @@ function normalizeTrackSummary(raw: TrackSummaryRaw): TrackSummary {
     watched: raw.watched ?? false,
     overview: raw.overview ?? "",
     enrichmentStatus: raw.enrichmentStatus,
+    isFavorite: raw.isFavorite ?? false,
     ...linkedMarks(raw),
   };
 }

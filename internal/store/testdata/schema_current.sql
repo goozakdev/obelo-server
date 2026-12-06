@@ -1573,3 +1573,20 @@ BEGIN
     UPDATE artists SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE OLD.entity_type = 'artist' AND id = OLD.entity_id;
     UPDATE albums  SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE OLD.entity_type = 'album'  AND id = OLD.entity_id;
 END;
+
+CREATE TABLE favorites (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    TEXT NOT NULL REFERENCES users(id)  ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('album', 'track')),
+    album_id   TEXT REFERENCES albums(id) ON DELETE CASCADE,
+    title_id   TEXT REFERENCES titles(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    CHECK ((kind = 'album' AND album_id IS NOT NULL AND title_id IS NULL)
+        OR (kind = 'track' AND title_id IS NOT NULL AND album_id IS NULL))
+);
+CREATE UNIQUE INDEX idx_favorites_user_album
+    ON favorites(user_id, album_id) WHERE album_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_favorites_user_title
+    ON favorites(user_id, title_id) WHERE title_id IS NOT NULL;
+CREATE INDEX idx_favorites_album ON favorites(album_id);
+CREATE INDEX idx_favorites_title ON favorites(title_id);

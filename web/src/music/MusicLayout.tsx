@@ -3,7 +3,11 @@ import { Outlet } from "react-router-dom";
 import AppHeader from "../browse/AppHeader";
 import { useQueue } from "../player/queue/useQueue";
 import MusicLibrarySidebar from "./MusicLibrarySidebar";
-import { MusicPlaylistsRefreshContext } from "./MusicLayoutContext";
+import {
+  MusicFavoritesRefreshContext,
+  MusicFavoritesVersionContext,
+  MusicPlaylistsRefreshContext,
+} from "./MusicLayoutContext";
 import NowPlayingPanel from "./NowPlayingPanel";
 import "./music.css";
 
@@ -23,27 +27,44 @@ export default function MusicLayout() {
   // Bumped when a track is added to a playlist, so the rail's list refetches.
   const [playlistsVersion, setPlaylistsVersion] = useState(0);
   const refreshPlaylists = useCallback(() => setPlaylistsVersion((v) => v + 1), []);
+  // Bumped when a heart is toggled, so the rail's Favorites tab refetches.
+  const [favoritesVersion, setFavoritesVersion] = useState(0);
+  const refreshFavorites = useCallback(
+    () => setFavoritesVersion((v) => v + 1),
+    [],
+  );
 
   return (
     <div className="app-shell music-theme" data-testid="music-layout">
       <AppHeader />
       <main className="app-main app-main-full music-main-flush">
         <MusicPlaylistsRefreshContext.Provider value={refreshPlaylists}>
-          <div className="music-layout">
-            <MusicLibrarySidebar queue={queue} playlistsVersion={playlistsVersion} />
-            <div className="music-center" data-testid="music-center-column">
-              <Suspense
-                fallback={
-                  <p className="status status-loading" data-testid="music-screen-loading">
-                    Loading&hellip;
-                  </p>
-                }
-              >
-                <Outlet />
-              </Suspense>
-            </div>
-            <NowPlayingPanel queue={queue} />
-          </div>
+          <MusicFavoritesRefreshContext.Provider value={refreshFavorites}>
+            <MusicFavoritesVersionContext.Provider value={favoritesVersion}>
+              <div className="music-layout">
+                <MusicLibrarySidebar
+                  queue={queue}
+                  playlistsVersion={playlistsVersion}
+                  favoritesVersion={favoritesVersion}
+                />
+                <div className="music-center" data-testid="music-center-column">
+                  <Suspense
+                    fallback={
+                      <p
+                        className="status status-loading"
+                        data-testid="music-screen-loading"
+                      >
+                        Loading&hellip;
+                      </p>
+                    }
+                  >
+                    <Outlet />
+                  </Suspense>
+                </div>
+                <NowPlayingPanel queue={queue} />
+              </div>
+            </MusicFavoritesVersionContext.Provider>
+          </MusicFavoritesRefreshContext.Provider>
         </MusicPlaylistsRefreshContext.Provider>
       </main>
     </div>

@@ -33,6 +33,8 @@ import type {
   AlbumEditions,
   AlbumTracks,
   AlbumTracksResponseRaw,
+  Favorite,
+  FavoritesResponseRaw,
   ArtistAlbums,
   ArtistAlbumsResponseRaw,
   ArtistsPage,
@@ -682,6 +684,31 @@ export class ApiClient {
       { signal },
     );
     return normalizeAlbumTracks(res);
+  }
+
+  /** `GET /api/v1/favorites` — the caller's favorited Albums and Tracks, newest
+   * first, mixed. Items outside the caller's Library access are omitted. */
+  async listFavorites(signal?: AbortSignal): Promise<Favorite[]> {
+    const res = await this.request<FavoritesResponseRaw>("/favorites", { signal });
+    return res?.favorites ?? [];
+  }
+
+  /** `PUT /api/v1/favorites/{id}` — favorite an Album (its id) or a Track (its
+   * Title id). Idempotent; 204 No Content. Another kind of Title is a 422
+   * `KIND_MISMATCH`; an unknown/inaccessible id is 404. */
+  addFavorite(id: string, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(`/favorites/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      signal,
+    });
+  }
+
+  /** `DELETE /api/v1/favorites/{id}` — clear a favorite. Idempotent; 204. */
+  removeFavorite(id: string, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(`/favorites/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      signal,
+    });
   }
 
   /** `GET /api/v1/home` — the calling User's two computed rows: Continue
