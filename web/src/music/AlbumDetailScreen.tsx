@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { apiClient } from "../api/client";
 import type { TrackSummary } from "../api/types";
 import { useQueue } from "../player/queue/useQueue";
-import { trackToSummary } from "../player/queue/buildQueue";
+import { albumTrackContext, trackToSummary } from "../player/queue/buildQueue";
 import { entriesFromTitles, entryFromTitle } from "../player/queue/model";
 import { usePlaybackTransport } from "../player/transport";
 import { useAsync } from "../browse/useAsync";
@@ -96,9 +96,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     (track: TrackSummary) => {
       const i = tracks.findIndex((t) => t.id === track.id);
       const fromHere = i < 0 ? [track] : tracks.slice(i);
-      queue.playNow(entriesFromTitles(fromHere.map(trackToSummary)));
+      const ctx = album ? albumTrackContext(album) : undefined;
+      queue.playNow(entriesFromTitles(fromHere.map((t) => trackToSummary(t, ctx))));
     },
-    [tracks, queue],
+    [tracks, queue, album],
   );
 
   // The big Play button: start the album from its first track, or toggle the shared
@@ -114,21 +115,21 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   // Insert this Track right after the now-playing entry.
   const playNext = useCallback(
     (track: TrackSummary) => {
-      const refused = queue.playNext([entryFromTitle(trackToSummary(track))]);
+      const refused = queue.playNext([entryFromTitle(trackToSummary(track, album && albumTrackContext(album)))]);
       setRefusal(refused);
       setNotice(refused ? null : `“${track.title}” will play next.`);
     },
-    [queue],
+    [queue, album],
   );
 
   // Append this Track at the end of the Queue.
   const addToQueue = useCallback(
     (track: TrackSummary) => {
-      const refused = queue.enqueue([entryFromTitle(trackToSummary(track))]);
+      const refused = queue.enqueue([entryFromTitle(trackToSummary(track, album && albumTrackContext(album)))]);
       setRefusal(refused);
       setNotice(refused ? null : `Added “${track.title}” to the queue.`);
     },
-    [queue],
+    [queue, album],
   );
 
   return (

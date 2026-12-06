@@ -333,6 +333,22 @@ function expectQueued(expected: ReturnType<typeof entriesFromTitles>) {
   expect(got.map((e) => e.title.id)).toEqual(expected.map((e) => e.title.id));
 }
 
+describe("album play", () => {
+  it("queues the album's tracks with their album context", async () => {
+    getAlbumTracks.mockResolvedValue({
+      ...detail(false, false),
+      album: { ...baseAlbum, isFavorite: false, artworkVersion: "av2" },
+    });
+    renderPage();
+    fireEvent.click((await screen.findAllByTestId("track-play"))[0]);
+    const got = playNow.mock.calls[0][0] as ReturnType<typeof entriesFromTitles>;
+    expect(got.map((e) => e.title.track?.albumId)).toEqual(["al1", "al1"]);
+    expect(got[0].title.track).toMatchObject({
+      artistId: "ar1", artistName: "Radiohead", albumTitle: "OK Computer", albumArtworkVersion: "av2",
+    });
+  });
+});
+
 describe("favorite clicks", () => {
   const three = [fav("track", "t1", "Airbag"), fav("album", "al1", "OK Computer"),
     fav("track", "t2", "Paranoid Android"), fav("track", "t3", "Lucky")];
@@ -348,6 +364,15 @@ describe("favorite clicks", () => {
     expect(await screen.findByTestId("favorite-tracks-screen")).toBeInTheDocument();
     const rows = await screen.findAllByTestId("favorite-track-row");
     expect(rows.map((r) => r.getAttribute("data-track-id"))).toEqual(["t1", "t2", "t3"]);
+  });
+
+  it("queues favorite tracks with their album context", async () => {
+    listFavorites.mockResolvedValue(three);
+    renderPage();
+    fireEvent.click((await screen.findAllByTestId("favorite-link"))[2]);
+    const got = playNow.mock.calls[0][0] as ReturnType<typeof entriesFromTitles>;
+    expect(got.map((e) => e.title.track?.albumId)).toEqual(["al1", "al1"]);
+    expect(got[0].title.track).toMatchObject({ artistId: "ar1", artistName: "Radiohead", albumTitle: "OK Computer" });
   });
 
   it("a row click inside Favorite Tracks plays from that row", async () => {

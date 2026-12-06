@@ -5,6 +5,9 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { apiClient } from "../api/client";
+import type { TitleSummary, TrackContext } from "../api/types";
+import { albumArtworkUrl } from "../browse/albumArt";
 import Poster from "../browse/Poster";
 import type { QueueStore } from "./queue/useQueue";
 import type { QueueEntry } from "./queue/model";
@@ -25,6 +28,71 @@ import { kindLabel } from "./lang";
 // DataTransfer, so it works headlessly and needs no serialization) and a drop builds
 // the FULL permutation handed to `queue.reorder` — which preserves the current entry
 // by id, so what's playing is never disturbed; only "what plays next" changes.
+
+// Album context resolved for track entries that were queued without it (older saved
+// queues). One getTitle per track id for the whole app: both panels and every
+// re-render share the in-flight request / settled result. A failure is dropped so a
+// later mount can retry.
+const resolvedTrackContext = new Map<string, TrackContext>();
+const pendingTrackContext = new Map<string, Promise<TrackContext | null>>();
+
+function resolveTrackContext(titleId: string): Promise<TrackContext | null> {
+  let p = pendingTrackContext.get(titleId);
+  if (!p) {
+    p = apiClient
+      .getTitle(titleId)
+      .then((d) => {
+        if (d.track) resolvedTrackContext.set(titleId, d.track);
+        return d.track ?? null;
+      })
+      .catch(() => null)
+      .finally(() => pendingTrackContext.delete(titleId));
+    pendingTrackContext.set(titleId, p);
+  }
+  return p;
+}
+
+/** A queue row's art: a Track shows its album's cover (a Track has no title poster to
+ * request); everything else keeps the Title poster. While a Track's album is being
+ * resolved, or when it has no cover, the Poster's monogram shows (`src={null}` makes
+ * no request). */
+function EntryArt({ title }: { title: TitleSummary }) {
+  const isTrack = title.kind === "track";
+  const [resolved, setResolved] = useState<TrackContext | null>(
+    () => resolvedTrackContext.get(title.id) ?? null,
+  );
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const needsLookup = isTrack && !title.track?.albumId;
+  useEffect(() => {
+    if (!needsLookup) return;
+    let live = true;
+    resolveTrackContext(title.id).then((c) => {
+      if (live && c) setResolved(c);
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsLookup, title.id]);
+
+  if (!isTrack) {
+    return <Poster titleId={title.id} title={title.title} version={title.artworkVersion} />;
+  }
+  const ctx = title.track?.albumId ? title.track : resolved;
+  const url = ctx?.albumId ? albumArtworkUrl(ctx.albumId, ctx.albumArtworkVersion) : null;
+  if (!url || failedUrl === url) {
+    return <Poster titleId={title.id} title={title.title} src={null} />;
+  }
+  return (
+    <img
+      className="poster poster-img"
+      data-testid="poster-img"
+      src={url}
+      alt={`${title.title} cover`}
+      loading="lazy"
+      onError={() => setFailedUrl(url)}
+    />
+  );
+}
 
 /** Trash-can glyph (per the redesign spec) for the per-entry remove action, tinted
  * by `currentColor` and sized to the font via CSS. Replaces the old "Remove" link. */
@@ -149,11 +217,7 @@ function EntryRow({
         </span>
       )}
       <div className="queue-entry-poster">
-        <Poster
-          titleId={entry.title.id}
-          title={entry.title.title}
-          version={entry.title.artworkVersion}
-        />
+        <EntryArt key={entry.title.id} title={entry.title} />
       </div>
       <div className="queue-entry-info">
         <span className="queue-entry-title" data-testid="queue-entry-title">

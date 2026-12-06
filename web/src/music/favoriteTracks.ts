@@ -1,4 +1,4 @@
-import type { Favorite, TrackSummary } from "../api/types";
+import type { Favorite, TrackContext, TrackSummary } from "../api/types";
 import { trackToSummary } from "../player/queue/buildQueue";
 import { entriesFromTitles } from "../player/queue/model";
 import type { QueueStore } from "../player/queue/useQueue";
@@ -23,6 +23,18 @@ export function favoriteToTrack(f: Favorite): TrackSummary {
   };
 }
 
+/** A favorite Track's album context, as the Favorite reports it (its cover is the
+ * parent Album's). Absent artwork version stays absent. */
+export function favoriteTrackContext(f: Favorite): TrackContext {
+  return {
+    artistId: f.artistId,
+    artistName: f.artistName,
+    albumId: f.albumId,
+    albumTitle: f.albumTitle,
+    albumArtworkVersion: f.artworkVersion,
+  };
+}
+
 /** The favorite Tracks, in list (newest-first) order. */
 export function favoriteTracks(favorites: Favorite[]): Favorite[] {
   return favorites.filter((f) => f.kind === "track");
@@ -39,6 +51,6 @@ export function playFavoriteTracksFrom(
   const fromHere = i < 0 ? tracks.slice(0, 0) : tracks.slice(i);
   if (fromHere.length === 0) return;
   queue.playNow(
-    entriesFromTitles(fromHere.map((f) => trackToSummary(favoriteToTrack(f)))),
+    entriesFromTitles(fromHere.map((f) => trackToSummary(favoriteToTrack(f), favoriteTrackContext(f)))),
   );
 }
