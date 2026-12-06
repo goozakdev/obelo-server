@@ -3,6 +3,7 @@ import { apiClient } from "../api/client";
 import type { PlaylistSummary } from "../api/types";
 import type { TrackPlaylists } from "./useTrackPlaylists";
 import { useDismiss } from "../lib/useDismiss";
+import { useMusicPlaylistsRefresh } from "./MusicLayoutContext";
 
 // The per-row "three dots" actions menu on the Album track list. A click opens a
 // dropdown (same click-outside / Escape pattern as the header's NavDropdown) with:
@@ -37,6 +38,8 @@ export default function TrackActionsMenu({
   onEdit: () => void;
   onNotice: (message: string) => void;
 }) {
+  // After a successful add, tells the music layout's sidebar to refetch its playlists.
+  const refreshPlaylists = useMusicPlaylistsRefresh();
   const [open, setOpen] = useState(false);
   const [submenuOpen, setSubmenuOpen] = useState(false);
   const { playlists, failed, ensure, retry } = playlistChoices;
@@ -59,6 +62,7 @@ export default function TrackActionsMenu({
     close();
     try {
       await apiClient.appendPlaylistItem(pl.id, trackId);
+      refreshPlaylists();
       onNotice(`Added “${trackTitle}” to ${pl.name}.`);
     } catch {
       onNotice(`Couldn't add “${trackTitle}” to ${pl.name}.`);

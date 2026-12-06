@@ -20,8 +20,8 @@ import EditItemDialog from "../admin/EditItemDialog";
 import { useAuth } from "../auth/session";
 import { titleDetailSummary } from "../browse/titleSummary";
 import { formatTimecode } from "../time";
-import MusicShell from "./MusicShell";
 import LyricsView from "./LyricsView";
+import { useMusicPlaylistsRefresh } from "./MusicLayoutContext";
 
 // The music Track detail (/music/tracks/:titleId) — the music counterpart of the
 // movie/episode TitleDetailScreen, split out so the track page can be customized
@@ -54,7 +54,7 @@ export default function TrackDetailScreen() {
   }
 
   return (
-    <MusicShell testId="track-detail-screen">
+    <div data-testid="track-detail-screen">
       <BackLink to={parent.to} label={parent.label} />
 
       {state.status === "loading" && (
@@ -71,13 +71,14 @@ export default function TrackDetailScreen() {
       )}
 
       {state.status === "ready" && <TrackDetail title={state.data} />}
-    </MusicShell>
+    </div>
   );
 }
 
 function TrackDetail({ title }: { title: TitleDetail }) {
   const { isAdmin } = useAuth();
   const queue = useQueue();
+  const refreshPlaylists = useMusicPlaylistsRefresh();
   // `titleDetailJSON` carries no mirror pair (issue 14 deviation 2), so the mark
   // is derived from the Track's Library — the same derivation the movie/episode
   // detail makes, with the same badge.
@@ -304,7 +305,7 @@ function TrackDetail({ title }: { title: TitleDetail }) {
 
           {/* "Add to playlist": any authenticated User queues this Track into one
               of THEIR playlists (shared affordance). */}
-          <AddToPlaylist titleId={title.id} titleKind={title.kind} />
+          <AddToPlaylist titleId={title.id} titleKind={title.kind} onAdded={refreshPlaylists} />
         </div>
       </div>
 

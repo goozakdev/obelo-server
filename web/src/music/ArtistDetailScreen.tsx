@@ -19,7 +19,6 @@ import EntityEnrichmentOverridePicker from "../admin/EntityEnrichmentOverridePic
 import EntityMetadataEditor, { entityArtworkTabs } from "../admin/EntityMetadataEditor";
 import EditItemDialog from "../admin/EditItemDialog";
 import { useAuth } from "../auth/session";
-import MusicShell from "./MusicShell";
 import { ReleaseTypeBadge } from "./ReleaseTypeBadge";
 import AlbumCover from "./AlbumCover";
 
@@ -95,7 +94,7 @@ function ArtistDetail({ artistId }: { artistId: string }) {
   const { gridRef, jumpTo } = useLetterJump(albums, getAlbumTitle, STATIC_PAGER);
 
   return (
-    <MusicShell testId="artist-detail-screen">
+    <div data-testid="artist-detail-screen">
       <BackLink to={parent.to} label={parent.label} />
 
       {state.status === "loading" && (
@@ -246,7 +245,7 @@ function ArtistDetail({ artistId }: { artistId: string }) {
           )}
         </article>
       )}
-    </MusicShell>
+    </div>
   );
 }
 

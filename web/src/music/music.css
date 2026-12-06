@@ -1,8 +1,8 @@
 /*
  * Music theme — the scoped stylesheet for the music experience.
  *
- * EVERY rule here is nested under `.music-theme` (the class MusicShell puts on the
- * music section's root). Because all music screens render inside MusicShell and
+ * EVERY rule here is nested under `.music-theme` (the class MusicLayout puts on the
+ * music section's root). Because all music screens render inside MusicLayout and
  * the rest of the app never carries `.music-theme`, anything you write here
  * affects ONLY music — restyle the music side freely without touching TV/Movies.
  *
@@ -357,4 +357,189 @@
 
 .lyrics-reject-button {
   margin-top: 0.75rem;
+}
+
+/* ── Music layout: three columns (queue rail | screen | now playing) ────────
+   MusicLayout wraps every music screen. Below 1100px the side columns are
+   hidden and the screen fills the width (the bottom Now Playing bar is
+   unaffected). */
+.music-theme .music-layout {
+  display: grid;
+  /* ≈ 20% / 60% / 20% of the window. */
+  grid-template-columns: minmax(16rem, 1fr) minmax(0, 3fr) minmax(18rem, 1fr);
+  align-items: start;
+}
+/* The layout's main is flush (`app-main-full music-main-flush`): the side columns run to the
+   window edges, so the center carries the page padding itself. */
+.music-theme .music-main-flush {
+  padding: 0;
+}
+.music-theme .music-center {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 2.5rem);
+}
+/* The side columns fill the viewport between the sticky header and the bottom Now
+   Playing bar (when one is showing), scrolling internally. */
+.music-theme {
+  --music-bar-offset: 0rem;
+}
+body:has(.now-playing-bar) .music-theme {
+  --music-bar-offset: var(--now-playing-bar-height);
+}
+.music-theme .music-sidebar,
+.music-theme .music-now {
+  position: sticky;
+  top: var(--app-header-height);
+  height: calc(100vh - var(--app-header-height) - var(--music-bar-offset));
+  overflow-y: auto;
+  min-width: 0;
+  padding: 0.75rem;
+  background: var(--surface);
+}
+@media (max-width: 1099.98px) {
+  .music-theme .music-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .music-theme .music-sidebar,
+  .music-theme .music-now {
+    display: none;
+  }
+}
+
+/* Left rail tabs. */
+.music-theme .music-tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+.music-theme .music-tab {
+  flex: 1;
+  padding: 0.4rem 0.5rem;
+  border: none;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.music-theme .music-tab:hover {
+  color: var(--text);
+}
+.music-theme .music-tab.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.music-theme .music-playlists {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.music-theme .music-playlist-link {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+.music-theme .music-playlist-link:hover {
+  background: var(--surface-hover);
+}
+.music-theme .music-playlist-count {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Center: Spotify-style header. Large cover, big title, meta line, then the
+   controls row led by a big round Play button. */
+.music-theme .album-page .detail-hero {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.5rem;
+}
+.music-theme .album-page .detail-poster {
+  flex: 0 0 auto;
+  width: clamp(10rem, 22vw, 15rem);
+}
+.music-theme .album-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.music-theme .album-meta span + span::before {
+  content: "·";
+  margin-right: 0.4rem;
+}
+.music-theme .album-controls {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+.music-theme .album-play-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+.music-theme .album-play-button:hover {
+  filter: brightness(1.1);
+}
+.music-theme .album-page .track-listing {
+  margin-top: 2rem;
+  max-width: none;
+}
+/* The header and the rows share one template (fixed length column) so Duration
+   lines up with the row durations. */
+.music-theme .album-page .track-row,
+.music-theme .track-head {
+  grid-template-columns: 2.5rem minmax(0, 1fr) 4.5rem 2.5rem;
+}
+.music-theme .track-head {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.35rem 0.5rem;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.music-theme .track-head-num {
+  text-align: center;
+}
+
+/* Right: the now-playing item. */
+.music-theme .music-now-art {
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: var(--radius);
+}
+.music-theme .music-now-art img,
+.music-theme .music-now-art > * {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.music-theme .music-now-title {
+  margin: 0.75rem 0 0;
+  font-size: 1.25rem;
+}
+.music-theme .music-now-artist {
+  margin: 0.15rem 0 0;
+  color: var(--text-dim);
+}
+.music-theme .music-now-lyrics .lyrics-view {
+  max-height: none;
 }

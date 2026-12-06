@@ -53,9 +53,6 @@ vi.mock("../browse/librariesContext", () => ({
   useLibraryMarks: () => undefined,
   useLibraryProvider: () => undefined,
 }));
-vi.mock("./MusicShell", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}));
 vi.mock("../browse/AddToPlaylist", () => ({ default: () => null }));
 
 import LyricsView from "./LyricsView";

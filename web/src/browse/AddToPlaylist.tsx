@@ -20,9 +20,12 @@ import { errorMessage } from "../screens/errorMessage";
 export default function AddToPlaylist({
   titleId,
   titleKind,
+  onAdded,
 }: {
   titleId: string;
   titleKind: string;
+  /** Called after a successful add (including new-playlist + add), never on failure. */
+  onAdded?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [playlists, setPlaylists] = useState<PlaylistSummary[] | null>(null);
@@ -66,6 +69,7 @@ export default function AddToPlaylist({
     try {
       await apiClient.appendPlaylistItem(playlist.id, titleId);
       setSuccess(`Added to ${playlist.name}.`);
+      onAdded?.();
     } catch (err) {
       setActionError(appendErrorMessage(err, titleKind, playlist.kind));
     } finally {
@@ -89,6 +93,7 @@ export default function AddToPlaylist({
       await apiClient.appendPlaylistItem(created.id, titleId);
       setNewName("");
       setSuccess(`Added to ${created.name}.`);
+      onAdded?.();
       // Refresh the list so the new playlist shows for a subsequent add.
       await loadPlaylists();
     } catch (err) {

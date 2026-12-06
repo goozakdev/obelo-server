@@ -145,8 +145,6 @@ describe("Music TrackDetailScreen", () => {
     expect(ctx).toHaveTextContent("Radiohead");
     expect(ctx).toHaveTextContent("OK Computer");
     expect(screen.getByTestId("play-button")).toBeEnabled();
-    // It's inside the music shell (which uses the shared app header).
-    expect(screen.getByTestId("current-user")).toBeInTheDocument();
   });
 
   it("Play builds the album-from-here Queue (playback starts in the bar)", async () => {

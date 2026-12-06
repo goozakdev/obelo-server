@@ -53,6 +53,7 @@ vi.mock("../api/client", async () => {
   };
 });
 
+import MusicLayout from "./MusicLayout";
 import MusicLibraryScreen from "./MusicLibraryScreen";
 import ArtistDetailScreen from "./ArtistDetailScreen";
 import AlbumDetailScreen from "./AlbumDetailScreen";
@@ -101,16 +102,18 @@ beforeEach(() => {
 });
 
 describe("Music library landing", () => {
-  it("renders an Artist list inside the music shell (not a Title grid)", async () => {
+  it("renders an Artist list inside the music layout (not a Title grid)", async () => {
     renderWithAuth(
       <Routes>
-        <Route path="/music/libraries/:libraryId" element={<MusicLibraryScreen />} />
+        <Route element={<MusicLayout />}>
+          <Route path="/music/libraries/:libraryId" element={<MusicLibraryScreen />} />
+        </Route>
       </Routes>,
       { initialEntries: ["/music/libraries/lib1"] },
     );
 
     await waitFor(() => expect(screen.getByTestId("poster-grid")).toBeInTheDocument());
-    // The music shell is mounted with the shared app header.
+    // The music layout is mounted with the shared app header.
     expect(screen.getByTestId("current-user")).toBeInTheDocument();
     const tiles = screen.getAllByTestId("poster-tile");
     expect(tiles).toHaveLength(2);

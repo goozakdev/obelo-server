@@ -17,7 +17,6 @@ import EntityMetadataEditor, { entityArtworkTabs } from "../admin/EntityMetadata
 import EditItemDialog from "../admin/EditItemDialog";
 import { useAuth } from "../auth/session";
 import { formatTimecode } from "../time";
-import MusicShell from "./MusicShell";
 import { ReleaseTypeBadge } from "./ReleaseTypeBadge";
 import TrackActionsMenu from "./TrackActionsMenu";
 import AlbumCover from "./AlbumCover";
@@ -91,6 +90,16 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     [tracks, queue],
   );
 
+  // The big Play button: start the album from its first track, or toggle the shared
+  // element when a track of this album is already the now-playing one.
+  const totalMs = tracks.reduce((sum, t) => sum + (t.durationMs > 0 ? t.durationMs : 0), 0);
+  const albumCurrent = tracks.some((t) => t.id === queue.current?.title.id);
+  const albumPlaying = albumCurrent && transport.playing;
+  const playAlbum = () => {
+    if (albumCurrent) transport.toggle();
+    else if (tracks.length > 0) play(tracks[0]);
+  };
+
   // Insert this Track right after the now-playing entry.
   const playNext = useCallback(
     (track: TrackSummary) => {
@@ -112,7 +121,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   );
 
   return (
-    <MusicShell testId="album-detail-screen">
+    <div className="album-page" data-testid="album-detail-screen">
       <BackLink to={parent.to} label={parent.label} />
 
       {state.status === "loading" && (
@@ -154,9 +163,19 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               {/* The Album's own row carries the mirror pair (issue 14), so the
                   header reads it directly rather than climbing to the Library. */}
               <LinkedMark entity={state.data.album} testId="album-linked-badge" />
-              {state.data.album.year > 0 && (
-                <div className="detail-meta">
-                  <span data-testid="album-year">{state.data.album.year}</span>
+              {(state.data.album.year > 0 || state.data.tracks.length > 0) && (
+                <div className="detail-meta album-meta">
+                  {state.data.album.year > 0 && (
+                    <span data-testid="album-year">{state.data.album.year}</span>
+                  )}
+                  {state.data.tracks.length > 0 && (
+                    <span data-testid="album-track-count">
+                      {state.data.tracks.length === 1 ? "1 track" : `${state.data.tracks.length} tracks`}
+                    </span>
+                  )}
+                  {totalMs > 0 && (
+                    <span data-testid="album-duration">{formatTimecode(totalMs)}</span>
+                  )}
                 </div>
               )}
               {(state.data.album.genres ?? []).length > 0 && (
@@ -164,76 +183,91 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                   {(state.data.album.genres ?? []).join(" · ")}
                 </div>
               )}
-
-              {/* Action toolbar (ADR-0019), Admin-only — mirrors the Movie/Show hero
-                  toolbar: the Edit icon opens the "Edit item" dialog and the ⋯ kebab
-                  holds the Targeted scan. The Album's two correction actions live in
-                  the dialog, one per tab:
-                  • "Search" (item-editing/unified-search) — correct WHICH release
-                    decorates the Album: search or paste a provider URL/id, pick the
-                    right release, and Update it (an Enrichment override). An Album has
-                    no per-item identity anchor, so there is no Replace (no onReplace).
-                  • "Fix label" (item-editing/03) — rename the Album or pick a cover;
-                    each edit is Locked and NEVER cascades to the tracks. */}
-              {isAdmin && (
-                <div className="detail-actions" data-testid="detail-actions">
-                  <EditItemDialog
-                    renderTrigger={(open) => (
-                      <button
-                        className="icon-button edit-item-button"
-                        type="button"
-                        data-testid="edit-item-button"
-                        title="Edit"
-                        aria-label="Edit"
-                        onClick={open}
-                      >
-                        <EditIcon />
-                      </button>
-                    )}
-                    tabs={[
-                      {
-                        key: "fix-label",
-                        label: "Details",
-                        node: (
-                          <EntityMetadataEditor
-                            entityType="albums"
-                            entityId={state.data.album.id}
-                            displayName={state.data.album.title}
-                            genres={state.data.album.genres}
-                            lockedFields={state.data.album.lockedFields}
-                            onChanged={() => setReloadKey((k) => k + 1)}
-                          />
-                        ),
-                      },
-                      {
-                        key: "search",
-                        label: "Search",
-                        node: (
-                          <EntityEnrichmentOverridePicker
-                            entityType="albums"
-                            entityId={state.data.album.id}
-                            currentExternalId={state.data.album.enrichmentOverride?.externalId}
-                            artistScope={state.data.album.artistName ?? ""}
-                            initialQuery={state.data.album.title}
-                            onApplied={() => setReloadKey((k) => k + 1)}
-                          />
-                        ),
-                      },
-                      // Album Cover artwork tab (artwork-management/01): auto-search on
-                      // open, apply + Lock on click.
-                      ...entityArtworkTabs("albums", state.data.album.id, state.data.album.lockedFields, () =>
-                        setReloadKey((k) => k + 1),
-                      ),
-                    ]}
-                  />
-                  <EntityScanMenu
-                    onScan={() => runScan("albums", state.data.album.id)}
-                    scanning={scanning}
-                    label="album"
-                  />
-                </div>
-              )}
             </div>
+          </div>
+
+          {/* Action toolbar (ADR-0019), Admin-only — mirrors the Movie/Show hero
+              toolbar: the Edit icon opens the "Edit item" dialog and the ⋯ kebab
+              holds the Targeted scan. The Album's two correction actions live in
+              the dialog, one per tab:
+              • "Search" (item-editing/unified-search) — correct WHICH release
+                decorates the Album: search or paste a provider URL/id, pick the
+                right release, and Update it (an Enrichment override). An Album has
+                no per-item identity anchor, so there is no Replace (no onReplace).
+              • "Fix label" (item-editing/03) — rename the Album or pick a cover;
+                each edit is Locked and NEVER cascades to the tracks. */}
+          <div className="album-controls" data-testid="album-controls">
+          {state.data.tracks.length > 0 && (
+            <button
+              type="button"
+              className="album-play-button"
+              data-testid="album-play"
+              aria-label={
+                albumPlaying ? "Pause album" : `Play album “${state.data.album.title}”`
+              }
+              onClick={playAlbum}
+            >
+              {albumPlaying ? "❚❚" : "▶"}
+            </button>
+          )}
+          {isAdmin && (
+            <div className="detail-actions" data-testid="detail-actions">
+              <EditItemDialog
+                renderTrigger={(open) => (
+                  <button
+                    className="icon-button edit-item-button"
+                    type="button"
+                    data-testid="edit-item-button"
+                    title="Edit"
+                    aria-label="Edit"
+                    onClick={open}
+                  >
+                    <EditIcon />
+                  </button>
+                )}
+                tabs={[
+                  {
+                    key: "fix-label",
+                    label: "Details",
+                    node: (
+                      <EntityMetadataEditor
+                        entityType="albums"
+                        entityId={state.data.album.id}
+                        displayName={state.data.album.title}
+                        genres={state.data.album.genres}
+                        lockedFields={state.data.album.lockedFields}
+                        onChanged={() => setReloadKey((k) => k + 1)}
+                      />
+                    ),
+                  },
+                  {
+                    key: "search",
+                    label: "Search",
+                    node: (
+                      <EntityEnrichmentOverridePicker
+                        entityType="albums"
+                        entityId={state.data.album.id}
+                        currentExternalId={state.data.album.enrichmentOverride?.externalId}
+                        artistScope={state.data.album.artistName ?? ""}
+                        initialQuery={state.data.album.title}
+                        onApplied={() => setReloadKey((k) => k + 1)}
+                      />
+                    ),
+                  },
+                  // Album Cover artwork tab (artwork-management/01): auto-search on
+                  // open, apply + Lock on click.
+                  ...entityArtworkTabs("albums", state.data.album.id, state.data.album.lockedFields, () =>
+                    setReloadKey((k) => k + 1),
+                  ),
+                ]}
+              />
+              <EntityScanMenu
+                onScan={() => runScan("albums", state.data.album.id)}
+                scanning={scanning}
+                label="album"
+              />
+            </div>
+          )}
           </div>
 
           {scanMessage && (
@@ -258,6 +292,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                   {notice}
                 </p>
               )}
+              <div className="track-head" data-testid="track-head" aria-hidden="true">
+                <span className="track-head-num">#</span>
+                <span>Title</span>
+                <span className="track-head-length">Duration</span>
+                <span />
+              </div>
               <ul className="track-list" data-testid="track-list">
                 {state.data.tracks.map((track) => (
                   <TrackRow
@@ -280,7 +320,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
           )}
         </article>
       )}
-    </MusicShell>
+    </div>
   );
 }
 

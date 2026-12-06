@@ -32,6 +32,7 @@ const PlaylistDetailScreen = lazy(() => import("./browse/PlaylistDetailScreen"))
 const OnlineSourceScreen = lazy(() => import("./screens/OnlineSourceScreen"));
 const ShowDetailScreen = lazy(() => import("./browse/ShowDetailScreen"));
 const TitleDetailScreen = lazy(() => import("./browse/TitleDetailScreen"));
+const MusicLayout = lazy(() => import("./music/MusicLayout"));
 const MusicLibraryScreen = lazy(() => import("./music/MusicLibraryScreen"));
 const ArtistDetailScreen = lazy(() => import("./music/ArtistDetailScreen"));
 const AlbumDetailScreen = lazy(() => import("./music/AlbumDetailScreen"));
@@ -189,41 +190,22 @@ export default function App() {
             }
           />
           {/* Music experience (separate-music-ui): a self-contained section under
-              /music with its own shell/header/theme. A music library lands on the
-              Artist list, then Artist → Album → Track, all within /music. Playback
-              still uses the shared player route below. */}
+              /music with its own header/theme. A music library lands on the
+              Artist list, then Artist → Album → Track, all within /music. The
+              layout route keeps the three-column frame mounted across them.
+              Playback still uses the shared player route below. */}
           <Route
-            path="/music/libraries/:libraryId"
             element={
               <RequireAuth>
-                <MusicLibraryScreen />
+                <MusicLayout />
               </RequireAuth>
             }
-          />
-          <Route
-            path="/music/artists/:artistId"
-            element={
-              <RequireAuth>
-                <ArtistDetailScreen />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/music/albums/:albumId"
-            element={
-              <RequireAuth>
-                <AlbumDetailScreen />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/music/tracks/:titleId"
-            element={
-              <RequireAuth>
-                <TrackDetailScreen />
-              </RequireAuth>
-            }
-          />
+          >
+            <Route path="/music/libraries/:libraryId" element={<MusicLibraryScreen />} />
+            <Route path="/music/artists/:artistId" element={<ArtistDetailScreen />} />
+            <Route path="/music/albums/:albumId" element={<AlbumDetailScreen />} />
+            <Route path="/music/tracks/:titleId" element={<TrackDetailScreen />} />
+          </Route>
           {/* An Online source's page (ADR-0068): reached from its Home tile. */}
           <Route
             path="/online/:sourceId"
