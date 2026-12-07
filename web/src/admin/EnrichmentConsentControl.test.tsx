@@ -46,4 +46,11 @@ describe("EnrichmentConsentControl", () => {
     );
     expect(screen.queryByTestId("enrichment-consent-control-error")).toBeNull();
   });
+
+  it("says the toggle also covers lyrics from LRCLIB", async () => {
+    getEnrichmentConsent.mockResolvedValue({ state: "declined", credentialSource: "operator" });
+    render(<EnrichmentConsentControl />);
+    const toggle = await screen.findByTestId("enrichment-consent-toggle");
+    expect(toggle.closest("label")).toHaveTextContent(/lyrics from LRCLIB/);
+  });
 });

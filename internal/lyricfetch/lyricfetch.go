@@ -3,7 +3,9 @@
 // remembers the outcome, hit or miss.
 //
 // A provider is asked only when the track has no Local lyrics or only Plain ones
-// (ADR-0063's note on this seam), and only lazily — the first time someone opens
+// (ADR-0063's note on this seam), only while Enrichment consent is granted
+// (ADR-0032; read at every ask, so a change takes effect without a restart), and
+// only lazily — the first time someone opens
 // the lyrics view for that track. What comes back is kept in the lyrics table and
 // nowhere else: never beside the track in its library folder, where a scan would
 // take it for a Local lyric.
@@ -56,6 +58,7 @@ type Store interface {
 	FetchedLyrics(titleID string) (store.FetchedLyrics, bool, error)
 	WriteFetchedLyrics(titleID string, f store.FetchedLyrics) error
 	LyricProviderOrder() ([]string, error)
+	EnrichmentConsent() (store.EnrichmentConsent, error)
 	RejectedLyrics(titleID string) ([]string, error)
 	RejectFetchedLyrics(titleID, answer string) error
 }
@@ -206,7 +209,7 @@ func (s *Service) Lyrics(ctx context.Context, t Track) (Answer, bool, error) {
 	if hasLocal && local.Kind == lyrics.Synced {
 		return Answer{Lyrics: local, Source: SourceLocal}, true, nil
 	}
-	providers, err := s.build()
+	providers, err := s.askable()
 	if err != nil {
 		return Answer{}, false, err
 	}
@@ -285,6 +288,21 @@ func (s *Service) askAndRemember(viewer context.Context, t Track, providers []pr
 		err = s.store.WriteFetchedLyrics(t.ID, f)
 	}
 	return asking{f: f, err: err}
+}
+
+// askable is the providers to ask right now: none unless Enrichment consent is
+// granted (ADR-0032). With none, Lyrics answers from what is already stored — Local
+// lyrics, and an answer fetched while consent was granted — and neither calls a
+// provider nor remembers a miss.
+func (s *Service) askable() ([]provider, error) {
+	consent, err := s.store.EnrichmentConsent()
+	if err != nil {
+		return nil, err
+	}
+	if !consent.Granted {
+		return nil, nil
+	}
+	return s.build()
 }
 
 // build makes every Lyric provider in Admin order. One whose factory refuses —

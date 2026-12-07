@@ -90,6 +90,9 @@ var ids = []string{
 	// about subtitles reads it. It arrived after the seven (.scratch/
 	// bundled-plugins issue 09, ADR-0059 decision 11 as amended).
 	"opensubtitles",
+	// A Lyric provider (ADR-0063), asked only while Enrichment consent is granted;
+	// nothing reads its place in this order.
+	"lrclib",
 	// A Sign-in provider (ADR-0063 decision 1), after everything whose order
 	// decides anything: no metadata or subtitle list reads it, and a login asks
 	// redirect providers only when a person picks one.

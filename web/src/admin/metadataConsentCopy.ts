@@ -20,6 +20,12 @@ import type { MetadataCredentialSource } from "../api/types";
  * on the Metadata Providers screen. */
 export const METADATA_SERVICES = "TMDB and fanart.tv";
 
+/** The lyrics source this decision also covers. Lyrics ride on the same consent
+ * (ADR-0032 gates every outside call a Plugin makes for metadata), so the prompt
+ * names it rather than leaving a second, unannounced service behind a "no" that
+ * meant "no external calls". */
+export const LYRICS_SERVICE = "LRCLIB";
+
 /** Where an Admin changes any of this afterwards — the same route in every string
  * here, so the prompt never sends anyone somewhere that doesn't exist. */
 export const METADATA_SETTINGS_PATH = "Admin → Metadata Providers";
@@ -30,7 +36,8 @@ export const METADATA_SETTINGS_PATH = "Admin → Metadata Providers";
 export const consentExplanation =
   `Obelo can fetch posters, descriptions, cast, and artwork for your library ` +
   `from ${METADATA_SERVICES}. That means contacting those services over the ` +
-  `internet. Until you turn this on, Obelo makes no external metadata calls at all.`;
+  `internet. Lyrics for your music come from ${LYRICS_SERVICE} under the same ` +
+  `decision. Until you turn this on, Obelo makes no external metadata calls at all.`;
 
 /** The build-specific sentence about WHOSE API key answers those calls, plus the
  * BYOK pointer. Every branch names the settings screen, because "you can use your
