@@ -729,7 +729,35 @@ export default function NowPlayingBar() {
   // (login / first-run setup), where playback makes no sense.
   const onAuthRoute =
     location.pathname.startsWith("/login") || location.pathname.startsWith("/setup");
-  if (!entry || onAuthRoute) return null;
+  const barShown = !!entry && !onAuthRoute;
+
+  // Publish the bar's real rendered height as --now-playing-bar-height on <html> so the
+  // spacer, the shell's min-height and the page offsets match it exactly (it varies with
+  // content and wraps at narrow widths). Skipped in immersive mode, where the bar box is
+  // not the control row (the last normal value stays); re-measured when immersive ends.
+  useEffect(() => {
+    if (!barShown || typeof ResizeObserver === "undefined") return;
+    const bar = barRef.current;
+    if (!bar) return;
+    const style = document.documentElement.style;
+    const measure = () => {
+      if (document.body.classList.contains("np-immersive")) return;
+      const h = bar.getBoundingClientRect().height;
+      if (h > 0) style.setProperty("--now-playing-bar-height", `${h}px`);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(bar);
+    const mo = new MutationObserver(measure);
+    mo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      style.removeProperty("--now-playing-bar-height");
+    };
+  }, [barShown]);
+
+  if (!barShown) return null;
 
   const autoPlay = entry.entryId !== initialEntryId.current;
 
