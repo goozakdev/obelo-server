@@ -11,7 +11,7 @@ import { useMediaQuery } from "./useMediaQuery";
 
 // The music layout's right column: the now-playing item, independent of the routed
 // screen. Album art on top, the track title and artist beneath, then the track's
-// lyrics. Nothing playing (or an Online item, which has no lyrics or album) leaves the
+// lyrics. The column itself never scrolls; only the lyrics box does. Nothing playing (or an Online item, which has no lyrics or album) leaves the
 // column blank: still there, grey, with no text. Art is the playing track's album cover when it has an album,
 // else the title poster. When the image fails to load the art block is omitted
 // entirely: no initials placeholder, no empty box.

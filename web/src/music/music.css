@@ -369,7 +369,8 @@
 /* Lyrics view under the Track hero. Synced lines are dim until the song reaches
    them; the current one is full-strength accent. Plain lyrics keep the line
    breaks they were written with. The block scrolls on its own so a long song
-   does not push the page, and the current line is kept in view inside it. */
+   does not push the page, and the current line is paged into view inside it a
+   chunk at a time (see chunkedFollowTop). */
 .lyrics-toggle {
   margin-top: 1.5rem;
 }
@@ -447,6 +448,22 @@ body:has(.now-playing-bar) .music-theme {
   min-width: 0;
   padding: 0.75rem;
   background: var(--surface);
+}
+/* The now-playing column itself never scrolls: art, title and artist keep their
+   size and only the lyrics box below them scrolls. */
+.music-theme .music-now {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.music-theme .music-now > * {
+  flex: 0 0 auto;
+}
+.music-theme .music-now > .music-now-lyrics {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 @media (max-width: 1099.98px) {
   .music-theme .music-layout {
@@ -639,4 +656,7 @@ body:has(.now-playing-bar) .music-theme {
 }
 .music-theme .music-now-lyrics .lyrics-view {
   max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 0;
 }

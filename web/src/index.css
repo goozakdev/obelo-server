@@ -19,7 +19,9 @@
   --radius: 6px;
   --radius-sm: 4px;
   /* Shared layout metrics so the sticky header and the fixed Now Playing bar can be
-     cleared exactly by overlays (e.g. the queue drawer sits between the two). */
+     cleared exactly by overlays (e.g. the queue drawer sits between the two).
+     --now-playing-bar-height is only a fallback: NowPlayingBar measures the real bar at
+     runtime and overrides it on <html>. */
   --app-header-height: 4.5rem;
   --now-playing-bar-height: 5.5rem;
 
@@ -55,6 +57,14 @@ body {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+}
+/* The Now Playing bar's spacer (.now-playing-spacer) sits after the shell, so with
+   the bar showing the shell fills only what is left above it (the bar's height is
+   measured at runtime into --now-playing-bar-height). Otherwise a page that
+   fits the window still scrolls by the bar's height, and sticky columns (music
+   rail / now-playing) scroll away with it. */
+body:has(.now-playing-bar) .app-shell {
+  min-height: calc(100% - var(--now-playing-bar-height));
 }
 
 /* Locked to the top of the viewport so it stays visible while a screen scrolls.

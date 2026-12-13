@@ -106,9 +106,21 @@ function SyncedLyrics({ titleId, lines }: { titleId: string; lines: LyricLine[] 
   const active = useActiveLine(lines, playingThis ? transport.positionMs : null);
   const activeRef = useRef<HTMLLIElement>(null);
 
-  // Keep the current line in view as the song moves on.
+  // Keep the current line in view as the song moves on, a chunk at a time: the box
+  // stays still until the line reaches its last visible row, then pages so the line
+  // sits a third of the way down.
   useEffect(() => {
-    activeRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    const line = activeRef.current;
+    const box = line?.closest<HTMLElement>(".lyrics-view");
+    if (!line || !box) return;
+    const boxRect = box.getBoundingClientRect();
+    const lineRect = line.getBoundingClientRect();
+    const top = lineRect.top - boxRect.top + box.scrollTop;
+    const next = chunkedFollowTop(
+      { top: box.scrollTop, height: box.clientHeight, scrollHeight: box.scrollHeight },
+      { top, bottom: top + lineRect.height },
+    );
+    if (next !== null) box.scrollTo?.({ top: next, behavior: "smooth" });
   }, [active]);
 
   return (
@@ -126,6 +138,23 @@ function SyncedLyrics({ titleId, lines }: { titleId: string; lines: LyricLine[] 
       ))}
     </ol>
   );
+}
+
+// chunkedFollowTop is where the lyrics box should scroll to for the active line,
+// or null to leave it alone. view is the box's scrollTop, visible height and total
+// scroll height; line is the line's top and bottom in the same scroll coordinates.
+// The line is followed only once it is the last visible row (or partly or wholly
+// below) or has left the view above, and then lands a third of the way down.
+export function chunkedFollowTop(
+  view: { top: number; height: number; scrollHeight: number },
+  line: { top: number; bottom: number },
+): number | null {
+  const lineHeight = line.bottom - line.top;
+  const below = line.bottom > view.top + view.height - lineHeight;
+  const above = line.top < view.top;
+  if (!below && !above) return null;
+  const max = Math.max(0, view.scrollHeight - view.height);
+  return Math.min(max, Math.max(0, line.top - view.height / 3));
 }
 
 // useActiveLine is the index of the line the playback position is in — the last
