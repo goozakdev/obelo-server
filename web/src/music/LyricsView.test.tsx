@@ -55,7 +55,7 @@ vi.mock("../browse/librariesContext", () => ({
 }));
 vi.mock("../browse/AddToPlaylist", () => ({ default: () => null }));
 
-import LyricsView from "./LyricsView";
+import LyricsView, { chunkedFollowTop } from "./LyricsView";
 import TrackDetailScreen from "./TrackDetailScreen";
 
 const synced: Lyrics = {
@@ -281,3 +281,31 @@ function trackDetail(id: string): TitleDetail {
     },
   };
 }
+
+// The chunked follow: the box stays still while the active line is comfortably in
+// view and jumps (line to one third down) only when it reaches the last visible
+// row or leaves the view. Positions are in the box's scroll coordinates.
+describe("chunkedFollowTop", () => {
+  const view = { top: 100, height: 300, scrollHeight: 2000 };
+
+  it("does nothing while the line is mid-view", () => {
+    expect(chunkedFollowTop(view, { top: 200, bottom: 230 })).toBeNull();
+  });
+
+  it("jumps so the line sits a third down when it is the last visible row", () => {
+    expect(chunkedFollowTop(view, { top: 372, bottom: 400 })).toBe(272);
+  });
+
+  it("jumps the same way when the line is below the view", () => {
+    expect(chunkedFollowTop(view, { top: 800, bottom: 830 })).toBe(700);
+  });
+
+  it("jumps the same way when the line is above the view", () => {
+    expect(chunkedFollowTop({ ...view, top: 1000 }, { top: 500, bottom: 530 })).toBe(400);
+  });
+
+  it("clamps at the top and at the bottom of the content", () => {
+    expect(chunkedFollowTop(view, { top: 60, bottom: 90 })).toBe(0);
+    expect(chunkedFollowTop(view, { top: 1950, bottom: 1980 })).toBe(1700);
+  });
+});
