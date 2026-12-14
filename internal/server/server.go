@@ -195,6 +195,13 @@ func (m *Metadata) Features() map[string]bool {
 		// It says nothing about whether this Server HAS any Links. That is what
 		// GET /links answers, and a household with none is the common case.
 		"linkedLibraries": true,
+		// favorites advertises per-User music Favorites: GET /favorites, PUT and DELETE
+		// /favorites/{id}, and the isFavorite fields on GET /albums/{id}/tracks (the
+		// Album and each Track). A client MUST branch on this rather than a version: an
+		// older server has no /favorites routes and no isFavorite fields, so every heart
+		// tap would 404, and the correct behaviour there is to hide the hearts and the
+		// Favorites entry.
+		"favorites": true,
 		// transcode is the one flag that is NOT route-existence — which is why
 		// TestFeaturesMatchRoutes excludes it: /transcoding is only the admin
 		// observability snapshot (ADR-0029) and is served either way. It advertises the
