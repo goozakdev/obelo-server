@@ -14,6 +14,7 @@ import { appEvents } from "../events/enrichEvents";
 import { useOptionalFeature, useOptionalServerState } from "../serverInfoContext";
 import { browserDevice } from "./clientId";
 import { forgetReauthGrant } from "./reauthGrant";
+import { recordMediaCookieRefresh, startMediaCookieKeeper } from "./mediaCookieKeeper";
 import type { LoginResult, Role, SignInProvider, User } from "../api/types";
 import {
   demoteUser,
@@ -195,6 +196,10 @@ export function AuthProvider({ children, client = apiClient }: AuthProviderProps
     serverIdRef.current = serverId;
   }, [session, serverId]);
 
+  // User id whose cookie this provider just set itself (login / instant switch):
+  // the keeper skips its immediate staleness check for that session.
+  const freshCookieUserRef = useRef<string | null>(null);
+
   // Every change of hands forgets a kept re-auth grant (reauthGrant.ts): it was
   // the previous User's, from the previous session.
   const clearSession = useCallback(() => {
@@ -264,6 +269,24 @@ export function AuthProvider({ children, client = apiClient }: AuthProviderProps
     setReady(true);
   }, [client, clearSession]);
 
+  // Keep the media cookie alive while a session exists (mediaCookieKeeper.ts):
+  // daily proactive refresh plus a retry-once for <img> load failures. Torn down
+  // on logout, flag loss, or unmount.
+  const keeperUserId = session?.user.id ?? null;
+  useEffect(() => {
+    if (!keeperUserId || !canRefreshMediaCookie || typeof client.refreshMediaCookie !== "function") {
+      return;
+    }
+    const skipInitialCheck = freshCookieUserRef.current === keeperUserId;
+    freshCookieUserRef.current = null;
+    return startMediaCookieKeeper({
+      refresh: () => client.refreshMediaCookie(),
+      serverId,
+      userId: keeperUserId,
+      skipInitialCheck,
+    });
+  }, [client, canRefreshMediaCookie, keeperUserId, serverId]);
+
   // Register THE single 401 handler: any unauthorized response anywhere clears
   // the session. The route guards observe `session === null` and redirect to
   // /login. Re-registered if the client instance changes (tests).
@@ -315,8 +338,11 @@ export function AuthProvider({ children, client = apiClient }: AuthProviderProps
     async (res: LoginResult, remember: boolean) => {
       forgetReauthGrant();
       writeUser(res.user, remember);
+      // The server set the media cookie inline with this login.
+      freshCookieUserRef.current = res.user.id;
       setSession({ token: res.token, user: res.user });
       const sid = await resolveServerId();
+      recordMediaCookieRefresh(window.localStorage, sid, res.user.id);
       // Record in the per-server roster: Signed-in (retained durable token) when
       // Remember me is on, else Known.
       rememberUser(window.localStorage, sid, res.user, remember ? res.token : null);
@@ -415,6 +441,7 @@ export function AuthProvider({ children, client = apiClient }: AuthProviderProps
         role: entry.role,
       };
       writeUser(user, true);
+      freshCookieUserRef.current = user.id;
       setSession({ token: entry.token, user });
       // Re-issue the HttpOnly media cookie so browser byte-serving (<video>/<img>/
       // HLS GETs, which can't send a bearer) flips to the switched-in identity BEFORE
@@ -425,9 +452,12 @@ export function AuthProvider({ children, client = apiClient }: AuthProviderProps
       // must never break the switch (the JSON/browse path already works).
       const cookieRefreshed =
         canRefreshMediaCookie && typeof client.refreshMediaCookie === "function"
-          ? client.refreshMediaCookie().catch(() => {
-              /* best-effort: leave the previous cookie rather than fail the switch */
-            })
+          ? client
+              .refreshMediaCookie()
+              .then(() => recordMediaCookieRefresh(window.localStorage, serverId, user.id))
+              .catch(() => {
+                /* best-effort: leave the previous cookie rather than fail the switch */
+              })
           : Promise.resolve();
       // The open events stream is still authenticated as the previous User; reopen
       // it once the cookie has flipped, so it carries the switched-in identity.

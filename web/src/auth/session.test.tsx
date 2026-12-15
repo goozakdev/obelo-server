@@ -403,3 +403,190 @@ describe("AuthProvider — Server identity id guard (D021)", () => {
     expect(window.localStorage.getItem("obelo.serverId")).toBeNull();
   });
 });
+
+describe("AuthProvider — media cookie keep-alive", () => {
+  const STAMP_KEY = "obelo.mediaCookie.refreshedAt.srv-1.u-ana";
+
+  function seedRestoredSession(stamp?: number) {
+    window.localStorage.setItem(TOKEN_KEY, "tok-ana");
+    window.localStorage.setItem("obelo.user", JSON.stringify({ id: "u-ana", username: "ana", role: "admin" }));
+    window.localStorage.setItem("obelo.serverId", "srv-1");
+    if (stamp !== undefined) window.localStorage.setItem(STAMP_KEY, String(stamp));
+  }
+
+  it("refreshes a restored session whose last refresh is absent", async () => {
+    seedRestoredSession();
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(counts.mediaCookie).toBe(1));
+    expect(Number(window.localStorage.getItem(STAMP_KEY))).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it("refreshes a restored session whose last refresh is over a day old", async () => {
+    seedRestoredSession(Date.now() - 25 * 60 * 60 * 1000);
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(counts.mediaCookie).toBe(1));
+  });
+
+  it("does not refresh a restored session with a fresh timestamp", async () => {
+    seedRestoredSession(Date.now() - 60 * 60 * 1000);
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(0);
+  });
+
+  it("never refreshes when the flag is not advertised", async () => {
+    seedRestoredSession();
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, {});
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(0);
+  });
+
+  it("retries an /api/v1 image once after one refresh, and not again", async () => {
+    seedRestoredSession(Date.now());
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+
+    const img = document.createElement("img");
+    img.setAttribute("src", "/api/v1/titles/t1/poster");
+    document.body.appendChild(img);
+    const setSrc = vi.spyOn(img, "setAttribute");
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await waitFor(() => expect(counts.mediaCookie).toBe(1));
+    await waitFor(() => expect(setSrc).toHaveBeenCalledWith("src", "/api/v1/titles/t1/poster"));
+    const retries = setSrc.mock.calls.filter((c) => c[0] === "src").length;
+    expect(retries).toBe(1);
+
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(1);
+    expect(setSrc.mock.calls.filter((c) => c[0] === "src").length).toBe(1);
+    img.remove();
+  });
+
+  it("retries again when a reused <img> element gets a different src", async () => {
+    seedRestoredSession(Date.now());
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+
+    const img = document.createElement("img");
+    img.setAttribute("src", "/api/v1/titles/t1/poster");
+    document.body.appendChild(img);
+    const setSrc = vi.spyOn(img, "setAttribute");
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await waitFor(() => expect(setSrc).toHaveBeenCalledWith("src", "/api/v1/titles/t1/poster"));
+
+    // React reuses the element: the property setter bypasses the spy.
+    img.src = "/api/v1/titles/t2/poster";
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await waitFor(() => expect(setSrc).toHaveBeenCalledWith("src", "/api/v1/titles/t2/poster"));
+    img.remove();
+  });
+
+  it("does not retry the same src a second time", async () => {
+    seedRestoredSession(Date.now());
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+
+    const img = document.createElement("img");
+    img.setAttribute("src", "/api/v1/titles/t1/poster");
+    document.body.appendChild(img);
+    const setSrc = vi.spyOn(img, "setAttribute");
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await waitFor(() => expect(setSrc).toHaveBeenCalledWith("src", "/api/v1/titles/t1/poster"));
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        img.dispatchEvent(new Event("error"));
+      });
+    }
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(1);
+    expect(setSrc.mock.calls.filter((c) => c[0] === "src").length).toBe(1);
+    img.remove();
+  });
+
+  it("ignores image errors outside /api/v1", async () => {
+    seedRestoredSession(Date.now());
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+
+    const img = document.createElement("img");
+    img.setAttribute("src", "https://cdn.example.com/a.png");
+    document.body.appendChild(img);
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(0);
+    img.remove();
+  });
+
+  it("shares one POST across concurrent image errors", async () => {
+    seedRestoredSession(Date.now());
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+
+    const imgs = [1, 2, 3].map((n) => {
+      const img = document.createElement("img");
+      img.setAttribute("src", `/api/v1/titles/t${n}/poster`);
+      document.body.appendChild(img);
+      return img;
+    });
+    await act(async () => {
+      imgs.forEach((i) => i.dispatchEvent(new Event("error")));
+    });
+    await waitFor(() => expect(counts.mediaCookie).toBe(1));
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(1);
+    imgs.forEach((i) => i.remove());
+  });
+
+  it("does not refresh on login (the server set the cookie) and installs no listener when logged out", async () => {
+    const counts: Counts = { login: 0, mediaCookie: 0 };
+    const client = new ApiClient({ fetchImpl: makeFetch(counts) });
+    renderAppWithFeatures(client, { mediaCookieRefresh: true });
+    const img = document.createElement("img");
+    img.setAttribute("src", "/api/v1/titles/t1/poster");
+    document.body.appendChild(img);
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(0);
+    img.remove();
+
+    await click("login-ana-remember");
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("ana"));
+    await act(async () => {});
+    expect(counts.mediaCookie).toBe(0);
+  });
+});
