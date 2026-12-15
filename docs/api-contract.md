@@ -191,7 +191,7 @@ No `id:`, no `retry:`, no heartbeat. The subscriber's identity (user, admin flag
     "mediaCookieRefresh": true, "streamToken": true, "transcode": true,
     "remuxSelectedOnly": true, "stepDown": true, "relayCeiling": true,
     "tailscale": false,
-    "serverLinking": true, "linkedLibraries": true
+    "serverLinking": true, "linkedLibraries": true, "favorites": true
   },
   "setupRequired": false,
   "setupClaimRequired": false,
@@ -213,6 +213,8 @@ The two linking flags describe the two halves of ADR-0055, and every Server ship
 
 - **`serverLinking`** — this Server can **be linked to**: it serves `POST /users/{id}/invite`, `POST /auth/link/redeem` and `GET /libraries/{id}/export` (the sharing side). A home Server reads this flag on the other Server's handshake **before** it posts an invite code, so a mismatch costs the Admin nothing.
 - **`linkedLibraries`** — this Server can **hold Links**: it serves `/links` (§3.11) and its Libraries and browse summaries may carry `linked` / `available`. A client branches on it to show the Linked-servers surface and to expect those two fields; absent and `false` are indistinguishable, which is what makes the flag safe to read against an older server.
+
+**`favorites`** advertises music Favorites (§3.7): `GET /favorites`, `PUT`/`DELETE /favorites/{id}`, and the `isFavorite` fields on `GET /albums/{id}/tracks`. A client gates the hearts and the Favorites list on it, never on a version — an older server `404`s the routes and sends no `isFavorite`; there the client hides both.
 
 `linkProtocolVersion` is the **top-level** link-protocol version — one small integer, `1` today. It is deliberately *not* a feature flag and clients must not branch on it: it exists so two **Servers** can refuse each other clearly. The invite, the redeem request, the export and the relay all stamp it, and the receiving Server compares it before anything is redeemed, answering `409 LINK_PROTOCOL` naming which side needs an upgrade. Bumping it is a deliberate act with a compatibility note. A server predating linking omits the key; the receiving side reads that as version `0` — "speaks no version of this protocol" — which lands on the same sentence.
 
@@ -599,7 +601,7 @@ The full nested Title detail (`titleDetailJSON`): Editions → Files → Streams
 | `GET /shows/{id}/seasons` | `{ "show": showSummaryJSON (fully decorated, incl. cast/lockedFields), "seasons": [ { "id", "showId", "seasonNumber", "specials"?, "episodeCount", "posterUrl"? } ], "resumePoint"?: { "id", "kind": "episode", "seasonId", "seasonNumber", "episodeNumber"?, "episodeLabel"?, "title", "overview"?, "resumePositionMs"?, "durationMs"?, "mode": "inProgress"\|"next", "enrichmentStatus"?, "stillUrl"? } }` — `resumePoint` is the Up Next anchor ([ADR-0028](./adr/0028-up-next-anchors-on-most-recently-played.md)); absent for not-started **and** fully-watched shows (disambiguate via `show.unwatchedEpisodeCount`). |
 | `GET /seasons/{id}/episodes` | `{ "season": seasonJSON, "episodes": [ { "id", "kind": "episode", "title", "seasonNumber", "episodeNumber"?, "episodeLabel"?, "needsReview"?, "resumePositionMs"?, "watched"?, "addedAt"?, "overview"?, "enrichmentStatus"?, "stillUrl"?, "linked"?, "available"?, "linkedServer"? } ] }` — the Episode rows carry the mirror fields because nothing else in this document can: a Season has no Library of its own and the marked Show is a screen back. |
 | `GET /artists/{id}/albums` | `{ "artist": artistSummaryJSON (decorated), "albums": [ { "id", "artistId", "title", "year"?, "hasArtwork"?, "artworkVersion"?, "releaseType"?, "genres"?, "enrichmentStatus"?, "trackCount", "linked"?, "available"?, "linkedServer"? } ] }` — `releaseType` is the normalized tag type (`"album"`, `"single"`, `"ep"`, …; absent when untagged); clients badge non-`album` types so same-titled releases (split per [ADR-0038](./adr/0038-album-identity-release-group-wins.md)) are tellable apart. |
-| `GET /albums/{id}/tracks` | `{ "album": albumJSON (incl. "artistName"), "tracks": [ { "id", "kind": "track", "title", "discNumber"?, "trackNumber"?, "durationMs"?, "needsReview"?, "resumePositionMs"?, "watched"?, "overview"?, "enrichmentStatus"?, "linked"?, "available"?, "linkedServer"? } ] }` — disc/track order. |
+| `GET /albums/{id}/tracks` | `{ "album": albumJSON (incl. "artistName", "isFavorite"), "tracks": [ { "id", "kind": "track", "title", "discNumber"?, "trackNumber"?, "durationMs"?, "needsReview"?, "resumePositionMs"?, "watched"?, "overview"?, "enrichmentStatus"?, "linked"?, "available"?, "linkedServer"?, "isFavorite" } ] }` — disc/track order. `isFavorite` is the caller's Favorite state (§3.7): always sent on this response, on the `album` and on every Track; **absent** on Album rows anywhere else (artist album lists, search). Read absent as `false` (an older server sends neither). |
 
 `albumJSON` carries `linked`/`available`/`linkedServer` wherever it appears — the entries above, the `album` object here, and the `albums` group of `GET /search` (§3.5), which is the one place an Album row arrives with no Artist beside it to inherit the mark from. A Track row carries it too: a queue built from an Album list outlives the screen it was built on.
 
@@ -874,6 +876,18 @@ Lazily seeded on first touch (name "Watchlist", `system: "watchlist"`); no creat
 | `GET /watchlist` | → `200` playlistDetailJSON (same shape as `GET /playlists/{id}`, always `system: "watchlist"`). |
 | `POST /watchlist/items` | `{ "titleId" }` → `204`. Same `422 UNKNOWN_TITLE` / `422 KIND_MISMATCH` as playlists; never 404s (it self-seeds). |
 | `DELETE /watchlist/items/{itemId}` | → `204`. Unknown item → `404 "watchlist item not found"`. |
+
+#### Favorites — [Public], per-User, the caller's own list only
+
+A Favorite is a User's private mark on a music **Album** or **Track** — not a Playlist: no user-set order, not itself a queue source. Favoriting an Album does **not** favorite its Tracks. `{id}` is an Album id or a Track's Title id; the server tells them apart. Gate on `features.favorites` (§3.1).
+
+| Endpoint | Notes |
+| --- | --- |
+| `GET /favorites` | → `200` `{ "favorites": [ { "kind": "album"\|"track", "id", "title", "artistId", "artistName", "albumId", "albumTitle", "hasArtwork"?, "artworkVersion"?, "favoritedAt"? } ] }` — newest-favorited first, Albums and Tracks mixed. For an Album, `title` == `albumTitle` and `id` == `albumId`; for a Track, `albumId`/`albumTitle` are its parent. Cover art is always the (parent) Album's — `GET /albums/{albumId}/artwork`, cache-busted by `artworkVersion` as on any Album row. No disc/track number or duration: enough to render and link the row, not a full Track. Favorites in a Library outside the caller's access are **omitted, not deleted** — they reappear if access returns. |
+| `PUT /favorites/{id}` | → `204`, idempotent. Unknown or inaccessible id → `404 NOT_FOUND`; a Title of another kind (Movie, Episode) → `422 KIND_MISMATCH`. |
+| `DELETE /favorites/{id}` | → `204`, idempotent (removing a non-Favorite is a no-op `204`). |
+
+Deleting the Album or Track (or the User) removes the mark.
 
 ### 3.8 Enrichment & editing (admin scope)
 
