@@ -106,6 +106,8 @@ func TestFeaturesMatchRoutes(t *testing.T) {
 		// is unauthenticated, so a served route answers 401 — which is all the flag
 		// claims — while a server without the slice would 404.
 		{flag: "linkedLibraries", path: "/api/v1/links"},
+		// favorites: GET /favorites is authenticated, so a served route answers 401.
+		{flag: "favorites", path: "/api/v1/favorites"},
 	}
 
 	for _, p := range probes {
