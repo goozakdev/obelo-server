@@ -128,6 +128,142 @@ var compilationCache = sync.OnceValue(wazero.NewCompilationCache)
 // out-of-memory trap, a strike like any other.
 const guestMemoryLimitPages = 4096
 
+// Bounds on a guest's WebAssembly tables. wazero's WithMemoryLimitPages bounds
+// linear memory only; without table caps, a tiny module can declare or
+// table.grow a huge funcref/externref table and force the host to allocate
+// hundreds of MiB. Every Go-compiled plugin uses a single fixed indirect-call
+// table of ~6–7k entries with no declared maximum; clamping omitted maximums to
+// the declared minimum keeps those modules working while preventing unbounded
+// table.grow at runtime.
+const (
+	guestMaxTables       = 4
+	guestMaxTableEntries = 65536
+)
+
+// boundWasmTables inspects a module's WebAssembly Table section (section id 4)
+// before compilation: it refuses modules with too many tables or declared table
+// sizes above guestMaxTableEntries, and writes an explicit maximum equal to min
+// onto any table that omitted one so table.grow cannot expand it unboundedly.
+func boundWasmTables(wasm []byte) ([]byte, error) {
+	if len(wasm) < 8 || string(wasm[:4]) != "\x00asm" {
+		return wasm, nil // let wazero report invalid header
+	}
+	pos := 8
+	for pos < len(wasm) {
+		secID := wasm[pos]
+		pos++
+		secLen, next, ok := readU32LEB(wasm, pos)
+		if !ok || uint64(next)+uint64(secLen) > uint64(len(wasm)) {
+			return wasm, nil // malformed section; let wazero report it
+		}
+		secStart := next
+		secEnd := secStart + int(secLen)
+		if secID == 4 {
+			rebuilt, err := checkAndBoundTableSection(wasm[secStart:secEnd])
+			if err != nil {
+				return nil, err
+			}
+			out := make([]byte, 0, len(wasm)+len(rebuilt))
+			out = append(out, wasm[:pos-1]...)
+			out = append(out, 4)
+			out = append(out, appendU32LEB(nil, uint32(len(rebuilt)))...)
+			out = append(out, rebuilt...)
+			out = append(out, wasm[secEnd:]...)
+			return out, nil
+		}
+		pos = secEnd
+	}
+	return wasm, nil
+}
+
+func checkAndBoundTableSection(sec []byte) ([]byte, error) {
+	count, pos, ok := readU32LEB(sec, 0)
+	if !ok {
+		return nil, fmt.Errorf("malformed wasm table section")
+	}
+	if count > guestMaxTables {
+		return nil, fmt.Errorf("the module declares %d tables, over the limit of %d", count, guestMaxTables)
+	}
+	out := appendU32LEB(nil, count)
+	var totalMax uint64
+	for i := uint32(0); i < count; i++ {
+		if pos+2 > len(sec) {
+			return nil, fmt.Errorf("truncated wasm table definition")
+		}
+		refType := sec[pos]
+		flags := sec[pos+1]
+		pos += 2
+		if flags != 0x00 && flags != 0x01 {
+			return nil, fmt.Errorf("unsupported wasm table limit flags 0x%02x", flags)
+		}
+		minEntries, next, ok := readU32LEB(sec, pos)
+		if !ok {
+			return nil, fmt.Errorf("malformed wasm table minimum")
+		}
+		pos = next
+		maxEntries := minEntries
+		if flags == 0x01 {
+			mx, next2, ok := readU32LEB(sec, pos)
+			if !ok {
+				return nil, fmt.Errorf("malformed wasm table maximum")
+			}
+			pos = next2
+			if mx < minEntries {
+				return nil, fmt.Errorf("wasm table maximum %d is less than minimum %d", mx, minEntries)
+			}
+			maxEntries = mx
+		}
+		if minEntries > guestMaxTableEntries {
+			return nil, fmt.Errorf("the module declares a table of %d entries, over the limit of %d", minEntries, guestMaxTableEntries)
+		}
+		if maxEntries > guestMaxTableEntries {
+			return nil, fmt.Errorf("the module declares a table maximum of %d entries, over the limit of %d", maxEntries, guestMaxTableEntries)
+		}
+		totalMax += uint64(maxEntries)
+		if totalMax > guestMaxTableEntries {
+			return nil, fmt.Errorf("the module's tables total %d entries, over the limit of %d", totalMax, guestMaxTableEntries)
+		}
+		// Always emit flags=0x01 (min + max) so tables that omitted a maximum
+		// are clamped to min and cannot be grown via table.grow.
+		out = append(out, refType, 0x01)
+		out = appendU32LEB(out, minEntries)
+		out = appendU32LEB(out, maxEntries)
+	}
+	if pos != len(sec) {
+		return nil, fmt.Errorf("trailing bytes in wasm table section")
+	}
+	return out, nil
+}
+
+func readU32LEB(b []byte, pos int) (uint32, int, bool) {
+	var result uint32
+	var shift uint
+	for i := 0; i < 5 && pos < len(b); i++ {
+		v := b[pos]
+		pos++
+		if i == 4 && v > 0x0f {
+			return 0, pos, false
+		}
+		result |= uint32(v&0x7f) << shift
+		if v&0x80 == 0 {
+			return result, pos, true
+		}
+		shift += 7
+	}
+	return 0, pos, false
+}
+
+func appendU32LEB(dst []byte, v uint32) []byte {
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if v == 0 {
+			return append(dst, b)
+		}
+		dst = append(dst, b|0x80)
+	}
+}
+
 // newRuntime builds the sandbox ADR-0058 decision 4 describes and compiles wasm
 // into it: WASI instantiated and nothing inside it granted, the host module with
 // exactly the functions this slice defines, and a per-call deadline the runtime
@@ -137,6 +273,10 @@ const guestMemoryLimitPages = 4096
 // costs roughly 78 µs per call and is bought without argument, because the call it
 // guards exists to make an HTTP request that takes 100–500 ms.
 func newRuntime(ctx context.Context, wasm []byte, host *hostFuncs) (*compiled, error) {
+	boundedWasm, err := boundWasmTables(wasm)
+	if err != nil {
+		return nil, err
+	}
 	cfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithCompilationCache(compilationCache()).
 		WithMemoryLimitPages(guestMemoryLimitPages)
 	rt := wazero.NewRuntimeWithConfig(ctx, cfg)
@@ -148,7 +288,7 @@ func newRuntime(ctx context.Context, wasm []byte, host *hostFuncs) (*compiled, e
 		_ = rt.Close(ctx)
 		return nil, err
 	}
-	module, err := rt.CompileModule(ctx, wasm)
+	module, err := rt.CompileModule(ctx, boundedWasm)
 	if err != nil {
 		_ = rt.Close(ctx)
 		return nil, fmt.Errorf("compiling the module: %w", err)

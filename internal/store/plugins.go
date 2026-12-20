@@ -240,6 +240,15 @@ func (db *DB) InsertPlugin(p PluginInsert) error {
 	if _, err := tx.Exec(`DELETE FROM uninstalled_sign_in_providers WHERE plugin_id = ?`, p.ID); err != nil {
 		return fmt.Errorf("store: recording plugin %q: %w", p.ID, err)
 	}
+	// A fresh install under an id must never inherit stale Online-source grants
+	// left behind by a previous version or uninstalled package. Hand-placed
+	// plugins already loaded on disk get their row backfilled by ensureRow on
+	// first enable/disable, so their live grants are preserved.
+	if p.Source != "placed by hand" {
+		if _, err := tx.Exec(`DELETE FROM user_online_source_access WHERE source_id = ?`, p.ID); err != nil {
+			return fmt.Errorf("store: recording plugin %q: %w", p.ID, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: recording plugin %q: %w", p.ID, err)
 	}

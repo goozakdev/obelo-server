@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/goozakdev/obelo-server/internal/access"
 	"github.com/goozakdev/obelo-server/internal/link"
 	"github.com/goozakdev/obelo-server/internal/playback"
 )
@@ -259,21 +260,30 @@ func rewriteRelayPlaylist(data []byte, mapURI func(string) string) []byte {
 		return data
 	}
 	lines := strings.Split(string(data), "\n")
-	for i, line := range lines {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case trimmed == "":
+			out = append(out, line)
 		case strings.HasPrefix(trimmed, "#"):
-			lines[i] = rewriteURIAttribute(line, mapURI)
+			if rewritten, ok := rewriteURIAttribute(line, mapURI); ok {
+				out = append(out, rewritten)
+			}
 		default:
-			lines[i] = mapURI(trimmed)
+			if mapped, ok := sanitizeRelayURI(trimmed, mapURI, true); ok {
+				out = append(out, mapped)
+			}
 		}
 	}
-	return []byte(strings.Join(lines, "\n"))
+	return []byte(strings.Join(out, "\n"))
 }
 
-// rewriteURIAttribute rewrites every URI="…" value in a playlist tag line.
-func rewriteURIAttribute(line string, mapURI func(string) string) string {
+// rewriteURIAttribute rewrites every URI="…" value in a playlist tag line,
+// returning ok=false if any URI attribute is foreign or unsafe (e.g. http(s)://,
+// //host, or an unmapped root path) so the tag line is dropped rather than
+// pointing a home client at an attacker-chosen host.
+func rewriteURIAttribute(line string, mapURI func(string) string) (string, bool) {
 	const attr = `URI="`
 	var b strings.Builder
 	rest := line
@@ -281,19 +291,81 @@ func rewriteURIAttribute(line string, mapURI func(string) string) string {
 		i := strings.Index(rest, attr)
 		if i < 0 {
 			b.WriteString(rest)
-			return b.String()
+			return b.String(), true
 		}
 		b.WriteString(rest[:i+len(attr)])
 		rest = rest[i+len(attr):]
 		j := strings.IndexByte(rest, '"')
 		if j < 0 {
-			b.WriteString(rest)
-			return b.String()
+			return "", false
 		}
-		b.WriteString(mapURI(rest[:j]))
+		mapped, ok := sanitizeRelayURI(rest[:j], mapURI, true)
+		if !ok {
+			return "", false
+		}
+		b.WriteString(mapped)
 		b.WriteString(`"`)
 		rest = rest[j+1:]
 	}
+}
+
+// sanitizeRelayURI maps a sharer-supplied URI through mapURI and enforces that
+// the result is either a safe relative path (when allowBareRelative is true) or
+// a mapped relay path under APIPrefix+"/relay/". Any absolute URL (http(s)://,
+// file://, etc.), protocol-relative URL (//host), path traversal (..), or
+// unmapped root-relative path is refused so a linked peer cannot steer a home
+// client (and its bearer header) to an arbitrary host.
+func sanitizeRelayURI(raw string, mapURI func(string) string, allowBareRelative bool) (string, bool) {
+	uri := strings.TrimSpace(raw)
+	if uri == "" || strings.ContainsAny(uri, "\r\n\\") {
+		return "", false
+	}
+	if strings.HasPrefix(uri, APIPrefix+"/") {
+		if hasDotDotSegment(uri) || strings.Contains(uri, "://") {
+			return "", false
+		}
+		mapped := mapURI(uri)
+		if strings.HasPrefix(mapped, APIPrefix+"/relay/") && !hasDotDotSegment(mapped) && !strings.Contains(mapped, "://") {
+			return mapped, true
+		}
+		if allowBareRelative && isSafeRelativeURI(mapped) {
+			return mapped, true
+		}
+		return "", false
+	}
+	if allowBareRelative && isSafeRelativeURI(uri) {
+		return uri, true
+	}
+	return "", false
+}
+
+func isSafeRelativeURI(uri string) bool {
+	if uri == "" || strings.HasPrefix(uri, "/") || strings.ContainsAny(uri, "\r\n\\") {
+		return false
+	}
+	// Reject any URI scheme (RFC 3986: ':' before first '/', '?' or '#').
+	for i := 0; i < len(uri); i++ {
+		switch uri[i] {
+		case ':':
+			return false
+		case '/', '?', '#':
+			return !hasDotDotSegment(uri)
+		}
+	}
+	return !hasDotDotSegment(uri)
+}
+
+func hasDotDotSegment(uri string) bool {
+	pathPart := uri
+	if idx := strings.IndexAny(pathPart, "?#"); idx >= 0 {
+		pathPart = pathPart[:idx]
+	}
+	for _, seg := range strings.Split(pathPart, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // relayURIMapper maps an ABSOLUTE api URI from the sharer onto this session's
@@ -381,7 +453,11 @@ func relayDecisionResponse(dec playback.Decision, localSessionID string) map[str
 
 	mapURL := relayURIMapper(localSessionID)
 	if u, ok := out["streamUrl"].(string); ok {
-		out["streamUrl"] = mapURL(u)
+		if mapped, ok := sanitizeRelayURI(u, mapURL, false); ok {
+			out["streamUrl"] = mapped
+		} else {
+			delete(out, "streamUrl")
+		}
 	}
 	if subs, ok := out["subtitles"].([]any); ok {
 		rewritten := make([]any, 0, len(subs))
@@ -396,7 +472,11 @@ func relayDecisionResponse(dec playback.Decision, localSessionID string) map[str
 				copied[k] = v
 			}
 			if u, ok := copied["url"].(string); ok {
-				copied["url"] = mapURL(u)
+				if mapped, ok := sanitizeRelayURI(u, mapURL, false); ok {
+					copied["url"] = mapped
+				} else {
+					delete(copied, "url")
+				}
 			}
 			rewritten = append(rewritten, copied)
 		}
@@ -417,12 +497,22 @@ func relayDecisionResponse(dec playback.Decision, localSessionID string) map[str
 // as it does for a missing one — with ONE addition: an entity whose Library is
 // outside the Scope must not become fetchable by having no local artwork row, so
 // the Library is re-checked here before a single byte is asked for.
-func serveRelayArtwork(deps Deps, w http.ResponseWriter, r *http.Request, scope scopeAllower, kind, entityID, role string) bool {
+func serveRelayArtwork(deps Deps, w http.ResponseWriter, r *http.Request, scope access.Scope, kind, entityID, role string) bool {
 	if deps.Links == nil || deps.Mirror == nil {
 		return false
 	}
 	libraryID, err := relayLibraryOf(deps, kind, entityID)
 	if err != nil || !linkedLibrary(deps, libraryID) || !scope.AllowsLibrary(libraryID) {
+		return false
+	}
+	// Enforce the full access predicate (including Rating ceiling for Titles,
+	// Episodes, Shows and Seasons) so a mirrored above-ceiling item is never
+	// fetched from the sharer or served through the artwork fallback.
+	if deps.Catalog != nil {
+		if !deps.Catalog.AllowsEntity(scope, kind, entityID) {
+			return false
+		}
+	} else if scope.RatingCeiling > 0 {
 		return false
 	}
 	path, err := deps.Links.RelayArtwork(r.Context(), kind, entityID, role)
@@ -442,9 +532,6 @@ func serveRelayArtwork(deps Deps, w http.ResponseWriter, r *http.Request, scope 
 	}
 	return true
 }
-
-// scopeAllower is the sliver of access.Scope the artwork guard needs.
-type scopeAllower interface{ AllowsLibrary(id string) bool }
 
 // relayLibraryOf resolves the Library behind an entity id, through the same
 // mirror reader the writer guards use.

@@ -148,8 +148,8 @@ func (s *Service) signInExternally(ctx context.Context, username, password strin
 // the same new-Member rule and the same ErrUsernameCollision — and issues the
 // same session a login does.
 func (s *Service) SignInExternal(providerID string, answer ExternalAnswer, dev DeviceInput) (LoginResult, error) {
-	if dev.ClientID == "" {
-		return LoginResult{}, ErrDeviceClientIDRequired
+	if err := ValidateDevice(dev); err != nil {
+		return LoginResult{}, err
 	}
 	user, err := s.resolveExternalIdentity(providerID, answer)
 	if err != nil {

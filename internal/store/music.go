@@ -424,7 +424,7 @@ func (db *DB) TracksForAlbum(albumID string) ([]Title, error) {
 		        `+recordExternalIDs("")+`, `+recordIDExpr("", NamespaceMusicBrainz)+`,
 		        needs_review, ambiguous, hidden,
 		        disc_number, track_number,
-		        overview, enrichment_status, enriched_title, enrichment_id_origin,
+		        overview, content_rating, enrichment_status, enriched_title, enrichment_id_origin,
 		        enrichment_attempts, enrichment_retry_at, musicbrainz_recording_id,
 		        `+recordIDsColumns("")+`
 		   FROM titles WHERE album_id = ? AND hidden = 0
@@ -579,7 +579,7 @@ func scanTrackTitle(s scanner) (Title, error) {
 	if err := s.Scan(&t.ID, &t.LibraryID, &t.Kind, &t.Title, &year, &t.IdentityKey,
 		&t.SortTitle, &t.AddedAt, &t.TMDBID, &t.IMDBID, &t.MusicbrainzID, &needsReview, &ambiguous, &hidden,
 		&t.DiscNumber, &t.TrackNumber,
-		&t.Overview, &t.EnrichmentStatus, &t.EnrichedTitle, &idOrigin,
+		&t.Overview, &t.ContentRating, &t.EnrichmentStatus, &t.EnrichedTitle, &idOrigin,
 		&t.EnrichmentAttempts, &t.EnrichmentRetryAt, &t.MusicbrainzRecordingID,
 		&t.RecordNamespace, &recordIDs, &identTMDB, &identIMDB); err != nil {
 		return Title{}, err

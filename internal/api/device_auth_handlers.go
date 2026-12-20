@@ -94,6 +94,9 @@ func handleDeviceCode(svc *auth.Service) http.HandlerFunc {
 			writeError(w, http.StatusServiceUnavailable, codeDeviceAuthBusy,
 				"too many sign-ins in progress; try again in a few minutes", nil)
 			return
+		case errors.Is(err, auth.ErrInvalidDevice):
+			writeError(w, http.StatusBadRequest, codeBadRequest, auth.DeviceRule, nil)
+			return
 		case errors.Is(err, auth.ErrDeviceClientIDRequired):
 			writeError(w, http.StatusBadRequest, codeBadRequest, "device.clientId is required", nil)
 			return

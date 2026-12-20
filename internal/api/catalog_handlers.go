@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/access"
 	"github.com/goozakdev/obelo-server/internal/audio"
+	"github.com/goozakdev/obelo-server/internal/auth"
 	"github.com/goozakdev/obelo-server/internal/catalog"
 	"github.com/goozakdev/obelo-server/internal/events"
 	"github.com/goozakdev/obelo-server/internal/playback"
@@ -845,6 +847,16 @@ func handleScanStatus(status ScanStatusReader, exists LibraryExister, counts Lib
 			return
 		}
 		js := toScanStatus(st)
+		// Targeted-scan scope labels can name a Rating-hidden Title, so only Admins
+		// receive them on the status poll too.
+		if id, ok := identityFrom(r.Context()); !ok || id.User.Role != auth.RoleAdmin {
+			js.Scope = ""
+		}
+		// Never disclose the sharer's absolute library root paths in errorMessage to
+		// a linked Server (remote role).
+		if callerIsRemote(r) && js.ErrorMessage != "" {
+			js.ErrorMessage = "scan failed"
+		}
 		// Best-effort: a count failure (or a nil counter in a narrow test) leaves
 		// TitleCount at 0 rather than failing the whole status read.
 		if counts != nil {
@@ -1483,11 +1495,22 @@ func handleTitleArtwork(deps Deps, scope access.Scope, titleID, role string) htt
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to get artwork", nil)
 			return
 		}
-		// ServeFile streams the image with correct content-type/caching and handles
-		// range requests. ResolveArtworkPath re-roots a cache-relative (fetched/
-		// uploaded) path onto the artwork dir; a local path passes through absolute.
-		http.ServeFile(w, r, svc.ResolveArtworkPath(art.Path))
+		serveOpenedArtwork(w, r, func() (*os.File, os.FileInfo, error) {
+			return svc.OpenArtworkForTitle(titleID, art.Path)
+		})
 	}
+}
+
+// serveOpenedArtwork streams an artwork file opened through catalog's os.OpenRoot
+// containment helper, turning missing or escaping files into a 404 envelope.
+func serveOpenedArtwork(w http.ResponseWriter, r *http.Request, open func() (*os.File, os.FileInfo, error)) {
+	f, fi, err := open()
+	if err != nil {
+		writeError(w, http.StatusNotFound, codeNotFound, "artwork not found", nil)
+		return
+	}
+	defer f.Close()
+	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
 }
 
 // handleLibrarySubtree dispatches every route under "/libraries/{id}...". It

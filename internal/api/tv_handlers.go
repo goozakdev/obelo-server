@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/catalog"
@@ -644,7 +645,9 @@ func handleEntityArtwork(deps Deps, entityType, entityID, role string) http.Hand
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to get artwork", nil)
 			return
 		}
-		http.ServeFile(w, r, svc.ResolveArtworkPath(art.Path))
+		serveOpenedArtwork(w, r, func() (*os.File, os.FileInfo, error) {
+			return svc.OpenArtworkForEntity(entityType, entityID, art.Path)
+		})
 	}
 }
 
@@ -690,7 +693,9 @@ func handlePersonArtwork(svc *catalog.Service, personRef, role string) http.Hand
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to get artwork", nil)
 			return
 		}
-		http.ServeFile(w, r, svc.ResolveArtworkPath(art.Path))
+		serveOpenedArtwork(w, r, func() (*os.File, os.FileInfo, error) {
+			return svc.OpenArtworkForPerson(art.Path)
+		})
 	}
 }
 

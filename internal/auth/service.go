@@ -128,6 +128,9 @@ var (
 	// ErrDeviceClientIDRequired: a sign-in or device-authorization start named no
 	// device.clientId.
 	ErrDeviceClientIDRequired = errors.New("auth: device.clientId is required")
+	// ErrInvalidDevice: a client-supplied device descriptor exceeded length bounds
+	// or contained control/invisible characters.
+	ErrInvalidDevice = errors.New("auth: invalid device descriptor")
 	// ErrRoleChange: a role change would cross the `remote` boundary (ADR-0054) —
 	// promoting a linked Server to a person, or demoting a person to one. A remote
 	// User is created remote and dies remote (→ 422 ROLE_CHANGE).
@@ -195,6 +198,10 @@ type Service struct {
 	linkRedeemFails  *fixedWindowLimiter
 	redirectStarts   *fixedWindowLimiter
 
+	// deviceStartMu serializes the sweep + live-count + insert in StartDeviceAuth
+	// so concurrent bursts cannot slip past maxLiveDeviceAuthRequests.
+	deviceStartMu sync.Mutex
+
 	// signIn is the ordered password-flow Sign-in providers a login asks after
 	// the Local password (ADR-0063). Empty unless UseSignInProviders was called.
 	signIn signIn
@@ -217,11 +224,13 @@ func WithClock(now func() time.Time) Option {
 // generates a fresh one-time claim token (returned via ClaimToken for the
 // bootstrap to log); otherwise the claim token is empty and setup is closed.
 func NewService(s Store, opts ...Option) (*Service, error) {
+	loginUserLimiter := newFixedWindowLimiter(loginUserFailureLimit, loginFailureWindow)
+	loginUserLimiter.maxKeys = loginUserMaxKeys
 	svc := &Service{
 		store:            s,
 		now:              time.Now,
 		approveFails:     newFixedWindowLimiter(approveFailureLimit, approveFailureWindow),
-		loginUserFails:   newFixedWindowLimiter(loginUserFailureLimit, loginFailureWindow),
+		loginUserFails:   loginUserLimiter,
 		loginIPFails:     newFixedWindowLimiter(loginIPFailureLimit, loginFailureWindow),
 		deviceStartQuota: newFixedWindowLimiter(maxDeviceAuthStartsPerSource, deviceAuthStartWindow),
 		linkRedeemFails:  newFixedWindowLimiter(linkRedeemFailureLimit, linkRedeemFailureWindow),
@@ -364,8 +373,8 @@ type DeviceInput struct {
 // login_limit.go. A successful login charges nothing, so a household that types
 // its passwords correctly never meets the limiter at all.
 func (s *Service) Login(ctx context.Context, username, password string, dev DeviceInput, clientIP string) (LoginResult, error) {
-	if dev.ClientID == "" {
-		return LoginResult{}, ErrDeviceClientIDRequired
+	if err := ValidateDevice(dev); err != nil {
+		return LoginResult{}, err
 	}
 
 	// Before the user lookup, before the KDF, before anything that could differ
@@ -375,7 +384,10 @@ func (s *Service) Login(ctx context.Context, username, password string, dev Devi
 	// The username is found, and counted, as uniqueness compares it (username.go):
 	// "ADA" typed is the User "Ada", and one name to the limiter.
 	typed := username
-	username = localUsername(username)
+	overlong := len(username) > maxLoginUsernameBytes
+	if !overlong {
+		username = localUsername(username)
+	}
 	reserved, err := s.refuseLogin(username, clientIP)
 	if err != nil {
 		return LoginResult{}, err
@@ -389,7 +401,12 @@ func (s *Service) Login(ctx context.Context, username, password string, dev Devi
 		}
 	}()
 
-	user, err := s.userSigningInAs(username)
+	var user store.User
+	if overlong {
+		err = store.ErrNotFound
+	} else {
+		user, err = s.userSigningInAs(username)
+	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		// A store failure is our fault, not the caller's; charging it would let a
 		// sick database lock out the people trying to use it.

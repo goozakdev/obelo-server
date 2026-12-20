@@ -119,14 +119,19 @@ func (sc *scanCtx) edlMarkers(path string, durationMs int64) []markers.Span {
 	if name == "" {
 		return nil
 	}
-	edl := filepath.Join(filepath.Dir(path), name)
-	// A sidecar is library content anyone with a download client can plant: only a
-	// regular file, and only a small one, is read (as lyrics.firstSidecar does). The
-	// Stat comes before the Open so a FIFO named like the .edl is never opened.
-	if fi, err := os.Stat(edl); err != nil || !fi.Mode().IsRegular() {
+	dir := filepath.Dir(path)
+	// A sidecar is library content anyone with a download client can plant: open
+	// it through os.OpenRoot and Lstat so a planted symlink or FIFO cannot escape
+	// the folder or block the scan.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return nil
 	}
-	f, err := os.Open(edl)
+	defer root.Close()
+	if fi, err := root.Lstat(name); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	f, err := root.Open(name)
 	if err != nil {
 		return nil
 	}

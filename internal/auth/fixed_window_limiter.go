@@ -208,6 +208,9 @@ func (r *reservation) refund() {
 		return
 	}
 	w.count--
+	if w.count == 0 {
+		delete(r.l.counts, r.key)
+	}
 }
 
 // sweep drops entries whose windows have expired. Callers of allow retire their

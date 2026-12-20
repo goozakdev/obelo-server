@@ -115,12 +115,19 @@ type Refusal struct {
 	// Details is machine-readable detail of a ReasonDependents refusal (the counts of
 	// what depends on a dropped extension point), and nil for every other reason.
 	Details map[string]any
+	cause   error
 }
 
 func (r *Refusal) Error() string { return r.Message }
 
+func (r *Refusal) Unwrap() error { return r.cause }
+
 func refuse(reason, format string, args ...any) *Refusal {
 	return &Refusal{Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+func refuseWrap(reason string, cause error, format string, args ...any) *Refusal {
+	return &Refusal{Reason: reason, Message: fmt.Sprintf(format, args...), cause: cause}
 }
 
 // Limits on what an Admin may hand this server. Generous rather than tight: a
@@ -344,8 +351,9 @@ type Manager struct {
 	base     func(*pluginapi.Registry)
 	reload   func(context.Context) error
 	onChange func(pluginID string)
-	client   *http.Client
-	logf     func(string, ...any)
+	client        *http.Client
+	packageClient *http.Client
+	logf          func(string, ...any)
 	bundled  BundledSource
 	// onAside, set only by a test, hears the directory an upgrade moves the old files to.
 	onAside func(aside string)
@@ -369,6 +377,14 @@ type Manager struct {
 // NewManager wires the Manager. It performs no I/O and cannot fail: a server with
 // no plugins directory, no database and no Plugins is a valid one.
 func NewManager(cfg ManagerConfig) *Manager {
+	baseClient := safefetch.Guard(cfg.Client)
+	if baseClient.Timeout == 0 {
+		baseClient.Timeout = SourceFetchTimeout
+	}
+	pkgClient := baseClient
+	if cfg.Client == nil && !cfg.AllowPrivateSources {
+		pkgClient = safefetch.DialGuardedClient(SourceFetchTimeout, nil)
+	}
 	m := &Manager{
 		dir:                 cfg.Dir,
 		registry:            cfg.Registry,
@@ -377,7 +393,8 @@ func NewManager(cfg ManagerConfig) *Manager {
 		base:                cfg.Base,
 		reload:              cfg.Reload,
 		onChange:            cfg.OnChange,
-		client:              safefetch.Guard(cfg.Client),
+		client:              baseClient,
+		packageClient:       pkgClient,
 		logf:                cfg.Logf,
 		bundled:             cfg.Bundled,
 		now:                 cfg.Now,
@@ -389,9 +406,6 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 	if m.logf == nil {
 		m.logf = m.loader.Logf
-	}
-	if m.client.Timeout == 0 {
-		m.client.Timeout = SourceFetchTimeout
 	}
 	m.set.Store(cfg.Set)
 	return m
@@ -1066,7 +1080,7 @@ func (m *Manager) checkSourceURL(ctx context.Context, raw string) (*url.URL, err
 		return nil, refuse(ReasonSource, "the host %q could not be resolved, so this server will not fetch a plugin from it", u.Hostname())
 	}
 	for _, a := range addrs {
-		if safefetch.IsInternalIP(a.IP) {
+		if safefetch.IsBlockedAddress(a.IP) {
 			return nil, refuse(ReasonSource,
 				"%s resolves to an address on this server's own network, and a plugin is code this server will run — upload the package instead",
 				u.Hostname())
@@ -1084,9 +1098,9 @@ func (m *Manager) get(ctx context.Context, target string, limit int64, what stri
 		return nil, refuse(ReasonSource, "%s is not a URL this server can request", target)
 	}
 	req.Header.Set("User-Agent", useragent.Default)
-	resp, err := m.client.Do(req)
+	resp, err := m.packageClient.Do(req)
 	if err != nil {
-		return nil, refuse(ReasonSource, "the plugin's %s could not be fetched from %s: %v", what, target, err)
+		return nil, refuseWrap(ReasonSource, err, "the plugin's %s could not be fetched from %s: %v", what, target, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

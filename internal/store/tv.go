@@ -476,7 +476,7 @@ func (db *DB) EpisodesForSeason(seasonID string) ([]Title, error) {
 		`SELECT id, library_id, kind, title, year, identity_key, sort_title, added_at,
 		        `+recordExternalIDs("")+`, needs_review, ambiguous, hidden,
 		        season_number, episode_number, episode_label,
-		        overview, enrichment_status, enriched_title,
+		        overview, content_rating, enrichment_status, enriched_title,
 		        enrichment_season, enrichment_episode, enrichment_id_origin,
 		        enrichment_attempts, enrichment_retry_at,
 		        `+recordIDsColumns("")+`
@@ -576,7 +576,7 @@ func scanEpisodeTitle(s scanner) (Title, error) {
 	if err := s.Scan(&t.ID, &t.LibraryID, &t.Kind, &t.Title, &year, &t.IdentityKey,
 		&t.SortTitle, &t.AddedAt, &t.TMDBID, &t.IMDBID, &needsReview, &ambiguous, &hidden,
 		&t.SeasonNumber, &t.EpisodeNumber, &t.EpisodeLabel,
-		&t.Overview, &t.EnrichmentStatus, &t.EnrichedTitle,
+		&t.Overview, &t.ContentRating, &t.EnrichmentStatus, &t.EnrichedTitle,
 		&pinSeason, &pinEpisode, &idOrigin,
 		&t.EnrichmentAttempts, &t.EnrichmentRetryAt,
 		&t.RecordNamespace, &recordIDs, &identTMDB, &identIMDB); err != nil {

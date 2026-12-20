@@ -1192,6 +1192,27 @@ func (db *DB) showRatingOfTitle(titleID string) (string, error) {
 	return rating, nil
 }
 
+// LibraryAndRatingOfTitle resolves a Title's Library, its own content_rating,
+// and (for an Episode) its parent Show's enriched content_rating in one lookup,
+// or ErrNotFound when the Title does not exist.
+func (db *DB) LibraryAndRatingOfTitle(titleID string) (libraryID, contentRating, showRating string, err error) {
+	var sr sql.NullString
+	err = db.QueryRow(
+		`SELECT t.library_id, t.content_rating, ee.content_rating
+		   FROM titles t
+		   LEFT JOIN seasons se ON se.id = t.season_id
+		   LEFT JOIN entity_enrichment ee ON ee.entity_type = 'show' AND ee.entity_id = se.show_id
+		  WHERE t.id = ?`, titleID,
+	).Scan(&libraryID, &contentRating, &sr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", "", fmt.Errorf("store: resolving library and rating of title: %w", err)
+	}
+	return libraryID, contentRating, sr.String, nil
+}
+
 // ShowRatingOfFile is showRatingOfTitle for the Title that owns a File — the
 // direct-file download's second access fact beside LibraryAndRatingOfFile.
 func (db *DB) ShowRatingOfFile(fileID string) (string, error) {

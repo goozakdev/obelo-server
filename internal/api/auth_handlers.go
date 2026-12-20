@@ -153,6 +153,12 @@ func handleLogin(svc *auth.Service) http.HandlerFunc {
 			ClientID: req.Device.ClientID,
 		}, clientIP(r))
 		switch {
+		case errors.Is(err, auth.ErrInvalidDevice):
+			writeError(w, http.StatusBadRequest, codeBadRequest, auth.DeviceRule, nil)
+			return
+		case errors.Is(err, auth.ErrDeviceClientIDRequired):
+			writeError(w, http.StatusBadRequest, codeBadRequest, "device.clientId is required", nil)
+			return
 		case errors.Is(err, auth.ErrTooManyLoginAttempts):
 			// 429 with the same TOO_MANY_ATTEMPTS code the approve endpoint uses —
 			// one vocabulary for "you are being rate limited", so a client has one

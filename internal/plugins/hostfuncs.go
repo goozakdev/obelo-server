@@ -22,6 +22,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/goozakdev/obelo-server/internal/safefetch"
+	"github.com/goozakdev/obelo-server/internal/store"
 	pluginapi "github.com/goozakdev/obelo-server/pluginapi/v1"
 )
 
@@ -690,6 +691,9 @@ func (h *hostFuncs) kvSet(ctx context.Context, mod api.Module, ptr, n uint32) ui
 		return h.emit(ctx, mod, pluginapi.KVWriteResponse{Error: kvRefusedNoStore})
 	}
 	if err := kv.SetPluginKV(h.p.id, req.Key, req.Value); err != nil {
+		if errors.Is(err, store.ErrPluginKVQuota) {
+			return h.emit(ctx, mod, pluginapi.KVWriteResponse{Error: "the namespace is full"})
+		}
 		h.kvFailed("writing", req.Key, err)
 		return h.emit(ctx, mod, pluginapi.KVWriteResponse{Error: "the key could not be written"})
 	}

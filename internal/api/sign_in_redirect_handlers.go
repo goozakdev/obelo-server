@@ -163,8 +163,17 @@ func handleRedirectSignInCallback(deps Deps) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		if req.Device.ClientID == "" {
-			writeError(w, http.StatusBadRequest, codeBadRequest, "device.clientId is required", nil)
+		dev := auth.DeviceInput{
+			Name:     req.Device.Name,
+			Platform: req.Device.Platform,
+			ClientID: req.Device.ClientID,
+		}
+		if err := auth.ValidateDevice(dev); err != nil {
+			if errors.Is(err, auth.ErrDeviceClientIDRequired) {
+				writeError(w, http.StatusBadRequest, codeBadRequest, "device.clientId is required", nil)
+			} else {
+				writeError(w, http.StatusBadRequest, codeBadRequest, auth.DeviceRule, nil)
+			}
 			return
 		}
 		binding := ""
@@ -179,11 +188,7 @@ func handleRedirectSignInCallback(deps Deps) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, codeSignInRefused, signInRefusedMessage, nil)
 			return
 		}
-		res, err := deps.Auth.SignInExternal(providerID, answer, auth.DeviceInput{
-			Name:     req.Device.Name,
-			Platform: req.Device.Platform,
-			ClientID: req.Device.ClientID,
-		})
+		res, err := deps.Auth.SignInExternal(providerID, answer, dev)
 		switch {
 		case errors.Is(err, auth.ErrSignInProviderGone), errors.Is(err, auth.ErrExternalUsernameInvalid):
 			// The provider was uninstalled after it answered, or named a new

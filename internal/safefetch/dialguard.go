@@ -121,9 +121,11 @@ func CheckDialedAddress(_, address string, _ syscall.RawConn) error {
 // This is the first-hop half of the policy that CheckRedirect deliberately is not
 // (see its doc). The first-hop exemption exists for URLs the operator typed, so it
 // is carried here as exempt: a dial to exactly one of those host:port addresses is
-// not checked, every other is. A dial to the HTTP(S) proxy the operator configured
-// in the environment is not checked either (it is theirs, often on their LAN); the
-// target behind a proxy is judged only by CheckRedirect's lookups.
+// not checked, every other is. When an environment HTTP(S) proxy applies to a
+// request, t.Proxy resolves and judges the target host with IsBlockedAddress
+// before the request is handed to the proxy, so a proxy cannot launder a private
+// target. Transport stays a plain *http.Transport so callers may tune fields such
+// as ResponseHeaderTimeout directly.
 func DialGuardedClient(timeout time.Duration, exempt *OperatorAddrs) *http.Client {
 	base, _ := http.DefaultTransport.(*http.Transport)
 	if base == nil {
@@ -134,10 +136,16 @@ func DialGuardedClient(timeout time.Duration, exempt *OperatorAddrs) *http.Clien
 	if proxy := base.Proxy; proxy != nil {
 		t.Proxy = func(req *http.Request) (*url.URL, error) {
 			u, err := proxy(req)
+			if err != nil {
+				return nil, err
+			}
 			if u != nil {
+				if err := checkProxiedTarget(req, exempt); err != nil {
+					return nil, err
+				}
 				proxies.Store(AddrOfURL(u.String()), struct{}{})
 			}
-			return u, err
+			return u, nil
 		}
 	}
 	plain := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
@@ -149,4 +157,33 @@ func DialGuardedClient(timeout time.Duration, exempt *OperatorAddrs) *http.Clien
 		return guarded.DialContext(ctx, network, addr)
 	}
 	return &http.Client{Timeout: timeout, Transport: t, CheckRedirect: CheckRedirect}
+}
+
+func checkProxiedTarget(req *http.Request, exempt *OperatorAddrs) error {
+	if req.URL == nil {
+		return ErrDialRefused
+	}
+	if exempt.Has(AddrOfURL(req.URL.String())) {
+		return nil
+	}
+	host := req.URL.Hostname()
+	if host == "" {
+		return ErrDialRefused
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if IsBlockedAddress(ip) {
+			return ErrDialRefused
+		}
+		return nil
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(req.Context(), host)
+	if err != nil || len(addrs) == 0 {
+		return ErrDialRefused
+	}
+	for _, a := range addrs {
+		if IsBlockedAddress(a.IP) {
+			return ErrDialRefused
+		}
+	}
+	return nil
 }

@@ -24,6 +24,13 @@ type lyricLineJSON struct {
 	Text    string `json:"text"`
 }
 
+// maxLyricsBodyBytes caps the serialized lyrics.body stored for either local or
+// fetched lyrics. When exceeded, the lyrics are dropped rather than truncated
+// or written as a huge row.
+const maxLyricsBodyBytes = 1 << 20
+
+var errLyricsTooLarge = errors.New("store: lyrics body exceeds size limit")
+
 // writeLocalLyrics replaces a Track's Local lyrics with l, or clears them when l
 // is nil. Runs inside the Track's upsert transaction.
 func writeLocalLyrics(tx *sql.Tx, titleID string, l *lyrics.Lyrics) error {
@@ -34,6 +41,9 @@ func writeLocalLyrics(tx *sql.Tx, titleID string, l *lyrics.Lyrics) error {
 		return nil
 	}
 	body, err := lyricsBody(*l)
+	if errors.Is(err, errLyricsTooLarge) {
+		return nil // drop oversized lyrics rather than failing the track upsert
+	}
 	if err != nil {
 		return err
 	}
@@ -104,10 +114,15 @@ func (db *DB) WriteFetchedLyrics(titleID string, f FetchedLyrics) error {
 	kind, body := "none", ""
 	if f.Lyrics != nil {
 		b, err := lyricsBody(*f.Lyrics)
-		if err != nil {
+		if errors.Is(err, errLyricsTooLarge) {
+			// Oversized provider payload: store as a miss rather than persisting
+			// an unbounded body.
+			f.Provider = ""
+		} else if err != nil {
 			return err
+		} else {
+			kind, body = string(f.Lyrics.Kind), b
 		}
-		kind, body = string(f.Lyrics.Kind), b
 	}
 	if _, err := db.Exec(
 		`INSERT INTO lyrics (title_id, source, kind, body, provider, question)
@@ -211,10 +226,23 @@ func (db *DB) SetLyricProviderOrder(slugs []string) error {
 }
 
 // lyricsBody encodes l for the body column: the text of Plain lyrics, or the
-// JSON array of lines of Synced ones.
+// JSON array of lines of Synced ones. Returns errLyricsTooLarge when the
+// encoded body would exceed maxLyricsBodyBytes.
 func lyricsBody(l lyrics.Lyrics) (string, error) {
 	if l.Kind != lyrics.Synced {
+		if len(l.Text) > maxLyricsBodyBytes {
+			return "", errLyricsTooLarge
+		}
 		return l.Text, nil
+	}
+	// Pre-check before allocating the JSON slice so an adversarial multi-megabyte
+	// expansion never allocates gigabytes inside json.Marshal.
+	est := 2
+	for _, ln := range l.Lines {
+		est += len(ln.Text) + 24
+		if est > maxLyricsBodyBytes {
+			return "", errLyricsTooLarge
+		}
 	}
 	lines := make([]lyricLineJSON, len(l.Lines))
 	for i, ln := range l.Lines {
@@ -223,6 +251,9 @@ func lyricsBody(l lyrics.Lyrics) (string, error) {
 	b, err := json.Marshal(lines)
 	if err != nil {
 		return "", fmt.Errorf("store: encoding synced lyrics: %w", err)
+	}
+	if len(b) > maxLyricsBodyBytes {
+		return "", errLyricsTooLarge
 	}
 	return string(b), nil
 }

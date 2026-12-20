@@ -79,3 +79,38 @@ func isInvisible(r rune) bool {
 	}
 	return false
 }
+
+const (
+	maxDeviceNameLength     = 64
+	maxDevicePlatformLength = 64
+	maxDeviceClientIDBytes  = 128
+)
+
+// DeviceRule describes the bounds enforced on client-supplied Device descriptors.
+const DeviceRule = "device.name and device.platform may be at most 64 characters, device.clientId may be at most 128 bytes, and none may contain control or invisible characters"
+
+// ValidateDevice checks a client-supplied DeviceInput against length and
+// character rules. An empty ClientID returns ErrDeviceClientIDRequired; any
+// other violation returns ErrInvalidDevice.
+func ValidateDevice(dev DeviceInput) error {
+	if dev.ClientID == "" {
+		return ErrDeviceClientIDRequired
+	}
+	if len(dev.ClientID) > maxDeviceClientIDBytes || !utf8.ValidString(dev.ClientID) {
+		return ErrInvalidDevice
+	}
+	if !utf8.ValidString(dev.Name) || utf8.RuneCountInString(dev.Name) > maxDeviceNameLength {
+		return ErrInvalidDevice
+	}
+	if !utf8.ValidString(dev.Platform) || utf8.RuneCountInString(dev.Platform) > maxDevicePlatformLength {
+		return ErrInvalidDevice
+	}
+	for _, field := range []string{dev.ClientID, dev.Name, dev.Platform} {
+		for _, r := range field {
+			if isInvisible(r) {
+				return ErrInvalidDevice
+			}
+		}
+	}
+	return nil
+}

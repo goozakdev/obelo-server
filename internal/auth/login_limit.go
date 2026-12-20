@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 
@@ -70,6 +71,17 @@ const (
 	// no admin unlock to wait on and no state anyone has to clear. If this number
 	// ever needs changing, raise it. Lowering it makes the lockout cheaper to mount.
 	loginUserFailureLimit = 30
+
+	// loginUserMaxKeys caps the number of distinct username buckets held at once.
+	// Together with refund deleting zero-count entries and fixed-size digest keys,
+	// this bounds per-username limiter memory independently of attacker input.
+	loginUserMaxKeys = 4096
+
+	// maxLoginUsernameBytes caps the raw submitted username length before any
+	// Unicode normalization runs. Valid usernames are at most 64 code points;
+	// over-long inputs cannot match any local account and must not spend
+	// unbounded CPU in NFD/NFKD normalization.
+	maxLoginUsernameBytes = 1024
 )
 
 // ErrTooManyLoginAttempts is returned by Login when either failure counter is
@@ -162,8 +174,16 @@ func kdfAbandoned(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// loginUserKey is what the per-username counter keys on: the typed username as
-// a sign-in finds it (localUsername, then store.UsernameKey).
+// loginUserKey is what the per-username counter keys on: a fixed-size SHA-256
+// digest of the normalized username (localUsername, then store.UsernameKey).
+// Inputs longer than maxLoginUsernameBytes are collapsed into a single shared
+// over-long bucket before normalization so an attacker cannot spend unbounded
+// CPU or retain attacker-sized map keys.
 func loginUserKey(username string) string {
-	return store.UsernameKey(localUsername(username))
+	if len(username) > maxLoginUsernameBytes {
+		sum := sha256.Sum256([]byte("\x00overlong-login-username"))
+		return string(sum[:])
+	}
+	sum := sha256.Sum256([]byte(store.UsernameKey(localUsername(username))))
+	return string(sum[:])
 }

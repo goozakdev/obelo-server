@@ -348,15 +348,50 @@ func (b *Broker) PublishLibraryUpdated(libraryID string) {
 
 // PublishScanProgress reports a scan advancing over a Library, scoped to that
 // Library (AudienceLibrary) so only subscribers who can see it — and any Admin —
-// receive the progress. Mirrors PublishLibraryUpdated/PublishEnrichProgress:
-// producers publish through this typed helper so they can't set the wrong
-// audience. The terminal snapshot (p.Complete) carries the final counts.
+// receive the progress. Targeted-scan details (Scope label and Added/Removed
+// delta) can name a Rating-hidden Title, so only Admins receive them; non-Admin
+// subscribers of that Library receive the bare progress/completion event without
+// Scope or delta.
 func (b *Broker) PublishScanProgress(p ScanProgress) {
-	b.Publish(Event{
+	if p.Scope == "" && p.Added == 0 && p.Removed == 0 {
+		b.Publish(Event{
+			Type:     TypeScanProgress,
+			Data:     p,
+			Audience: Audience{Kind: AudienceLibrary, LibraryID: p.LibraryID},
+		})
+		return
+	}
+	adminEv := Event{
 		Type:     TypeScanProgress,
 		Data:     p,
+		Audience: Audience{Kind: AudienceAdmin},
+	}
+	memberEv := Event{
+		Type: TypeScanProgress,
+		Data: ScanProgress{
+			LibraryID:   p.LibraryID,
+			TitlesFound: p.TitlesFound,
+			FilesFound:  p.FilesFound,
+			Complete:    p.Complete,
+		},
 		Audience: Audience{Kind: AudienceLibrary, LibraryID: p.LibraryID},
-	})
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch, id := range b.subs {
+		var ev Event
+		if id.IsAdmin {
+			ev = adminEv
+		} else if _, ok := id.Libraries[p.LibraryID]; ok {
+			ev = memberEv
+		} else {
+			continue
+		}
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
 }
 
 // PublishSessionEvent fans out a Playback session lifecycle event as AudienceAdmin
