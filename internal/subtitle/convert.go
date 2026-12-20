@@ -3,6 +3,7 @@ package subtitle
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -44,16 +45,106 @@ var timingRe = regexp.MustCompile(
 // numeric index preceding a timing line, which WebVTT does not use.
 var indexRe = regexp.MustCompile(`^\s*\d+\s*$`)
 
-// cueEntityRe matches an already-valid HTML/XML character reference so we don't
-// double-escape an "&amp;"/"&#233;" a source file already encoded.
-var cueEntityRe = regexp.MustCompile(`^&(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]+|#[xX][0-9a-fA-F]+);`)
+// Bounded lookahead windows for inline entity/tag recognition so escapeCueText
+// stays strictly O(len(line)) even on adversarial lines full of unclosed '<' or '&'.
+const (
+	maxCueEntityLen = 64
+	maxCueTagLen    = 256
+)
 
-// cueTagRe matches an inline markup tag that WebVTT cue text understands and that
-// SubRip commonly carries (<i>/<b>/<u>/<c>/<v>/<lang>/<ruby>/<rt>, with optional
-// classes/annotations, plus their closing forms). A "<" that starts one of these
-// is kept verbatim; any other "<" is escaped so stray angle brackets in dialogue
-// don't get parsed as (broken) markup.
-var cueTagRe = regexp.MustCompile(`^</?(?:c|i|b|u|v|lang|ruby|rt)(?:[.:][^\s>]+)*(?:[ \t][^>]*)?>`)
+// matchCueEntity matches an already-valid HTML/XML character reference at s[0]
+// (`&name;`, `&#123;`, `&#x1F;`) within maxCueEntityLen bytes and returns its
+// byte length, or 0 if s does not begin with one.
+func matchCueEntity(s string) int {
+	if len(s) < 3 || s[0] != '&' {
+		return 0
+	}
+	lim := min(len(s), maxCueEntityLen)
+	if s[1] == '#' {
+		if lim < 4 {
+			return 0
+		}
+		i := 2
+		if s[2] == 'x' || s[2] == 'X' {
+			i = 3
+			start := i
+			for i < lim && ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')) {
+				i++
+			}
+			if i > start && i < lim && s[i] == ';' {
+				return i + 1
+			}
+			return 0
+		}
+		start := i
+		for i < lim && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i > start && i < lim && s[i] == ';' {
+			return i + 1
+		}
+		return 0
+	}
+	if !((s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z')) {
+		return 0
+	}
+	i := 2
+	for i < lim && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9')) {
+		i++
+	}
+	if i < lim && s[i] == ';' {
+		return i + 1
+	}
+	return 0
+}
+
+// matchCueTag matches a recognized WebVTT/SubRip inline tag at s[0]
+// (`</?(?:c|i|b|u|v|lang|ruby|rt)(?:[.:][^\s<>]+)*(?:[ \t][^<>]*)?>`) within
+// maxCueTagLen bytes and returns its byte length, or 0 if s does not begin with
+// one. Stopping immediately on '<' or missing '>' keeps scanning strictly linear
+// even on adversarial "<v.<v.<v..." payloads.
+func matchCueTag(s string) int {
+	if len(s) < 3 || s[0] != '<' {
+		return 0
+	}
+	lim := min(len(s), maxCueTagLen)
+	i := 1
+	if i < lim && s[i] == '/' {
+		i++
+	}
+	nameStart := i
+	for i < lim && s[i] >= 'a' && s[i] <= 'z' {
+		i++
+	}
+	switch s[nameStart:i] {
+	case "c", "i", "b", "u", "v", "lang", "ruby", "rt":
+	default:
+		return 0
+	}
+	// Optional repeated (.class | :class) segments.
+	for i < lim && (s[i] == '.' || s[i] == ':') {
+		i++
+		segStart := i
+		for i < lim && s[i] != '>' && s[i] != '<' && s[i] != '.' && s[i] != ':' &&
+			s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' && s[i] != '\f' && s[i] != '\v' {
+			i++
+		}
+		if i == segStart {
+			return 0
+		}
+	}
+	// Optional annotation after space or tab up to '>'.
+	if i < lim && (s[i] == ' ' || s[i] == '\t') {
+		i++
+		for i < lim && s[i] != '>' && s[i] != '<' {
+			i++
+		}
+	}
+	if i < lim && s[i] == '>' {
+		return i + 1
+	}
+	return 0
+}
 
 // escapeCueText makes a line of subtitle dialogue safe as WebVTT cue text: a raw
 // "&" becomes "&amp;" (unless it already begins a character reference) and a raw
@@ -70,17 +161,17 @@ func escapeCueText(line string) string {
 	for i := 0; i < len(line); {
 		switch line[i] {
 		case '&':
-			if m := cueEntityRe.FindString(line[i:]); m != "" {
-				b.WriteString(m)
-				i += len(m)
+			if n := matchCueEntity(line[i:]); n > 0 {
+				b.WriteString(line[i : i+n])
+				i += n
 				continue
 			}
 			b.WriteString("&amp;")
 			i++
 		case '<':
-			if m := cueTagRe.FindString(line[i:]); m != "" {
-				b.WriteString(m)
-				i += len(m)
+			if n := matchCueTag(line[i:]); n > 0 {
+				b.WriteString(line[i : i+n])
+				i += n
 				continue
 			}
 			b.WriteString("&lt;")
@@ -123,13 +214,25 @@ func IsTextConvertible(codec string) bool {
 // error (the caller should have gated on IsTextConvertible). The output always
 // begins with the WEBVTT header and ends with a trailing newline.
 func ToWebVTT(data []byte, format string) ([]byte, error) {
+	return ToWebVTTContext(context.Background(), data, format)
+}
+
+// ToWebVTTContext is ToWebVTT with cancellation checks per line so an aborted
+// HTTP request stops conversion promptly.
+func ToWebVTTContext(ctx context.Context, data []byte, format string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch TextFormat(format) {
 	case "srt":
-		return srtToVTT(data)
+		return srtToVTT(ctx, data)
 	case "vtt":
 		return passthroughVTT(data), nil
 	case "ass":
-		return assToVTT(data)
+		return assToVTT(ctx, data)
 	default:
 		return nil, fmt.Errorf("subtitle: cannot convert format %q to WebVTT", format)
 	}
@@ -140,7 +243,7 @@ func ToWebVTT(data []byte, format string) ([]byte, error) {
 // comma-milliseconds to the dotted form (trimming any trailing SRT coordinates).
 // Cue text is copied verbatim (SubRip inline tags like <i>/<b> are valid in
 // WebVTT too), so the only loss is the counter and any position coordinates.
-func srtToVTT(data []byte) ([]byte, error) {
+func srtToVTT(ctx context.Context, data []byte) ([]byte, error) {
 	lines, err := splitLines(data)
 	if err != nil {
 		return nil, err
@@ -149,6 +252,9 @@ func srtToVTT(data []byte) ([]byte, error) {
 	b.WriteString(vttHeader)
 	b.WriteString("\n\n")
 	for i := 0; i < len(lines); i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		line := lines[i]
 		// Drop a numeric cue counter, but only when it directly precedes a timing
 		// line (so a line of dialogue that happens to be all digits is kept).
@@ -197,7 +303,7 @@ var assOverrideRe = regexp.MustCompile(`\{[^}]*\}`)
 // space). Everything else — [Script Info], [V4+ Styles], Comment lines, layer,
 // style, actor, margins, effects — is discarded: this is a deliberate styling
 // downgrade (PRD), not a faithful render.
-func assToVTT(data []byte) ([]byte, error) {
+func assToVTT(ctx context.Context, data []byte) ([]byte, error) {
 	lines, err := splitLines(data)
 	if err != nil {
 		return nil, err
@@ -214,6 +320,9 @@ func assToVTT(data []byte) ([]byte, error) {
 	wrote := false
 
 	for _, raw := range lines {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue

@@ -46,9 +46,20 @@ func (db *DB) PluginKV(pluginID, key string) (value []byte, found bool, err erro
 	return v, true, nil
 }
 
+// Per-plugin aggregate KV quotas so one misbehaving or hostile guest cannot
+// grow the shared SQLite database without bound.
+const (
+	MaxPluginKVKeys  = 1000
+	MaxPluginKVBytes = 4 << 20 // 4 MiB total key+value bytes per plugin
+)
+
+// ErrPluginKVQuota is returned by SetPluginKV when a write would push a
+// plugin's namespace past MaxPluginKVKeys or MaxPluginKVBytes.
+var ErrPluginKVQuota = errors.New("store: plugin kv quota exceeded")
+
 // SetPluginKV writes one key in a Plugin's namespace, replacing whatever was
-// there. An upsert rather than a delete+insert so a concurrent reader never sees
-// the key briefly absent.
+// there. Enforces MaxPluginKVKeys and MaxPluginKVBytes atomically in a single
+// transaction, judging updates to an existing key by the net byte change.
 func (db *DB) SetPluginKV(pluginID, key string, value []byte) error {
 	if pluginID == "" {
 		return fmt.Errorf("store: writing a plugin key with no plugin id")
@@ -56,14 +67,56 @@ func (db *DB) SetPluginKV(pluginID, key string, value []byte) error {
 	if value == nil {
 		value = []byte{}
 	}
-	_, err := db.Exec(
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: writing plugin key %q: %w", key, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var curKeys int
+	var curBytes int64
+	if err := tx.QueryRow(
+		`SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(value)), 0)
+		   FROM plugin_kv WHERE plugin_id = ?`,
+		pluginID,
+	).Scan(&curKeys, &curBytes); err != nil {
+		return fmt.Errorf("store: checking plugin kv quota for %q: %w", key, err)
+	}
+
+	var existingBytes int64
+	err = tx.QueryRow(
+		`SELECT LENGTH(CAST(key AS BLOB)) + LENGTH(value)
+		   FROM plugin_kv WHERE plugin_id = ? AND key = ?`,
+		pluginID, key,
+	).Scan(&existingBytes)
+	isUpdate := false
+	switch {
+	case err == nil:
+		isUpdate = true
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("store: reading existing plugin key %q: %w", key, err)
+	}
+
+	newKeys := curKeys
+	if !isUpdate {
+		newKeys++
+	}
+	newBytes := curBytes - existingBytes + int64(len(key)) + int64(len(value))
+	if newKeys > MaxPluginKVKeys || newBytes > MaxPluginKVBytes {
+		return ErrPluginKVQuota
+	}
+
+	if _, err := tx.Exec(
 		`INSERT INTO plugin_kv (plugin_id, key, value, updated_at)
 		      VALUES (?, ?, ?, datetime('now'))
 		 ON CONFLICT(plugin_id, key) DO UPDATE SET
 		      value = excluded.value, updated_at = excluded.updated_at`,
-		pluginID, key, value)
-	if err != nil {
+		pluginID, key, value,
+	); err != nil {
 		return fmt.Errorf("store: writing plugin key %q: %w", key, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: committing plugin key %q: %w", key, err)
 	}
 	return nil
 }

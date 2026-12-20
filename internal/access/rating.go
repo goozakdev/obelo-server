@@ -64,6 +64,14 @@ func (s Scope) AllowsRating(contentRating string) bool {
 	return rank <= s.RatingCeiling
 }
 
+// AllowsTitleRating is AllowsRating for a Title addressed directly: an Episode's
+// effective rating is the stricter of its own label and its parent Show's
+// enriched one, so both must pass. showRating is "" for a Title that is no
+// Episode (or whose Show has no rating), which passes like any unrated label.
+func (s Scope) AllowsTitleRating(contentRating, showRating string) bool {
+	return s.AllowsRating(contentRating) && s.AllowsRating(showRating)
+}
+
 // blockedRatings returns the ladder labels strictly above the ceiling — the set
 // the aggregate SQL reads exclude (content_rating IN these → hidden). Empty when
 // uncapped, so the predicate is a no-op. Computed from the ladder so the store

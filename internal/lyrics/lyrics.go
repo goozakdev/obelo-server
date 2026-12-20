@@ -99,8 +99,27 @@ func readSidecar(path string) (Lyrics, bool) {
 	return firstSidecar(stem+".lrc", stem+".LRC")
 }
 
-// openSidecar opens a sidecar candidate for reading.
-var openSidecar = func(name string) (io.ReadCloser, error) { return os.Open(name) }
+// openSidecar opens a sidecar candidate for reading. Only a regular file
+// directly inside its parent directory (never a symlink, FIFO, or escaping
+// path) is opened, using os.OpenRoot so a planted .lrc symlink cannot read
+// arbitrary files outside the music folder.
+var openSidecar = func(name string) (io.ReadCloser, error) {
+	dir := filepath.Dir(name)
+	base := filepath.Base(name)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(base)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+	return root.Open(base)
+}
 
 // firstSidecar reads the first of names that holds lyrics. One that is missing,
 // too large or not text is passed over for the next: on a case-sensitive

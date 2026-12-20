@@ -812,17 +812,22 @@ func (s *Service) resolveFolder(ctx context.Context, sc *scanCtx, lib store.Libr
 	}
 	sort.Slice(topFiles, func(i, j int) bool { return topFiles[i].Name() < topFiles[j].Name() })
 
+	roots := libraryRootPaths(lib)
 	for _, e := range topFiles {
 		full := filepath.Join(folder, e.Name())
 		if role := artworkRole(e.Name()); role != "" {
-			addArtwork(role, full)
+			if isContainedRegularFile(roots, full) {
+				addArtwork(role, full)
+			}
 			continue
 		}
 		if isSubtitle(e.Name()) {
 			// A Sidecar subtitle: recorded as a selectable Subtitle track (parsed
 			// for language/forced + text-vs-image) once the Title is assembled
 			// below. topFiles is sorted, so sidecars stays deterministic.
-			sidecars = append(sidecars, e.Name())
+			if isContainedRegularFile(roots, full) {
+				sidecars = append(sidecars, e.Name())
+			}
 			continue
 		}
 		if !isMedia(e.Name()) {

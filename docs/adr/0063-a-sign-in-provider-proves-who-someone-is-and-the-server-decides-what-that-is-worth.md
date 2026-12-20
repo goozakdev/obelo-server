@@ -140,3 +140,12 @@ a route the Server would otherwise have to trust blindly.
   only credential-checking, and only to a source the operator points at themselves.
 - Uninstalling a Sign-in provider is now a destructive operation on Users, not merely on a
   Plugin's own settings, and the confirmation UI must say so plainly.
+
+> **Amended (security audit, 2026-12-04), decision 3:** a re-authentication round trip (the
+> proof a password-less User gives before attaching an identity) must be a fresh
+> authentication, not any successful round trip. The host marks its `SignInAuthorizeRequest`
+> as a step-up (`prompt: "login"`, `maxAge` of 300 seconds, both additive and absent for a
+> sign-in or an attach); the bundled OIDC plugin sends `prompt` and `max_age`; and the host's
+> ID-token check, for a re-authentication only, requires an `auth_time` no older than that
+> window (plus the usual 30 s skew) and not in the future, refusing a token without one. A
+> plain OAuth2 provider that declares no ID token has nothing to check, and is unchanged.

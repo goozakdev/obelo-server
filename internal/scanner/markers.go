@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -118,12 +119,33 @@ func (sc *scanCtx) edlMarkers(path string, durationMs int64) []markers.Span {
 	if name == "" {
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), name))
+	dir := filepath.Dir(path)
+	// A sidecar is library content anyone with a download client can plant: open
+	// it through os.OpenRoot and Lstat so a planted symlink or FIFO cannot escape
+	// the folder or block the scan.
+	root, err := os.OpenRoot(dir)
 	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	if fi, err := root.Lstat(name); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxEDLBytes+1))
+	if err != nil || len(data) > maxEDLBytes {
 		return nil
 	}
 	return markers.ParseEDL(data, durationMs)
 }
+
+// maxEDLBytes bounds an .edl read. A real edit-decision list is a few lines; a
+// larger file is skipped, not truncated.
+const maxEDLBytes = 1 << 20
 
 // namesIn lists the `.edl` names in dir. It keeps the last folder's, and only
 // that one: the Files of a folder are looked up one after another, so a flat

@@ -20,7 +20,9 @@ import "sync"
 // version string.
 const (
 	// TypeEnrichProgress reports an Enrichment pass advancing over a Library. It
-	// carries no per-user data, so it is broadcast to every subscriber.
+	// names the Library and carries that Library's counts, so it is scoped to it
+	// (AudienceLibrary) like scanProgress: a subscriber with no grant to the
+	// Library must not learn it exists.
 	TypeEnrichProgress = "enrichProgress"
 	// TypeLibraryUpdated tells connected clients a Library's contents changed (a
 	// scan or Enrichment pass altered the catalog) so they should refetch it. It
@@ -79,8 +81,8 @@ type AudienceKind int
 
 const (
 	// AudienceBroadcast reaches every subscriber. It is the zero value, so an
-	// Event built without an explicit audience broadcasts. enrichProgress uses
-	// this.
+	// Event built without an explicit audience broadcasts. Only events that name
+	// no Library and carry nothing a subscriber could be denied use this.
 	AudienceBroadcast AudienceKind = iota
 	// AudienceAdmin reaches only subscribers whose identity is Admin.
 	AudienceAdmin
@@ -129,14 +131,18 @@ func (a Audience) matches(id Identity) bool {
 }
 
 // Identity is the authenticated subscriber's access facts the Broker gates on,
-// captured ONCE at Subscribe time. UserID is carried for future per-User events;
-// IsAdmin gates admin-only events; Libraries is the accessible-Library set the
+// captured ONCE at Subscribe time. UserID and DeviceID bind the subscription to
+// the credential that opened it, so CloseUser / CloseDevice can end it when that
+// credential is revoked or the User's access changes; IsAdmin gates admin-only events; Libraries is the accessible-Library set the
 // /events handler resolves from the subscriber's per-User library grants (the
 // same grants the catalog enforces) — empty for an Admin, whose IsAdmin
 // short-circuits the library-scoped match to "sees all". A reconnect recomputes
-// it — sufficient for v1 (no live re-scoping mid-stream).
+// it. An open stream is not re-scoped in place: access changes end it (CloseUser,
+// CloseDevice, or the handler's periodic re-check of the role and Library set) and the
+// reconnect is scoped afresh.
 type Identity struct {
 	UserID    string
+	DeviceID  string
 	IsAdmin   bool
 	Libraries map[string]struct{}
 }
@@ -271,6 +277,31 @@ func (b *Broker) Subscribe(id Identity) (<-chan Event, func()) {
 	return ch, cancel
 }
 
+// CloseUser ends every subscription held by userID: the channel is closed, so the
+// transport's loop returns and the client reconnects, re-authenticating and
+// resolving its access afresh. It is what a revoked, deleted, demoted or
+// re-granted User costs an open stream (ADR-0015: revocation is immediate).
+func (b *Broker) CloseUser(userID string) {
+	b.closeWhere(func(id Identity) bool { return id.UserID != "" && id.UserID == userID })
+}
+
+// CloseDevice ends every subscription opened by deviceID's tokens (a logout or a
+// deleted Device).
+func (b *Broker) CloseDevice(deviceID string) {
+	b.closeWhere(func(id Identity) bool { return id.DeviceID != "" && id.DeviceID == deviceID })
+}
+
+func (b *Broker) closeWhere(match func(Identity) bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch, id := range b.subs {
+		if match(id) {
+			delete(b.subs, ch)
+			close(ch)
+		}
+	}
+}
+
 // Publish delivers e to every subscriber whose Identity its audience matches,
 // non-blocking: a subscriber whose buffer is full drops this event. Gating
 // happens HERE, before the enqueue, so a subscriber's bounded buffer only ever
@@ -293,9 +324,14 @@ func (b *Broker) Publish(e Event) {
 }
 
 // PublishEnrichProgress is the typed convenience over Publish for the enrich
-// producers. It carries no per-user data, so it stays AudienceBroadcast.
+// producers. It names its Library and that Library's counts, so it is scoped to
+// the Library (AudienceLibrary) as PublishScanProgress is.
 func (b *Broker) PublishEnrichProgress(p EnrichProgress) {
-	b.Publish(Event{Type: TypeEnrichProgress, Data: p})
+	b.Publish(Event{
+		Type:     TypeEnrichProgress,
+		Data:     p,
+		Audience: Audience{Kind: AudienceLibrary, LibraryID: p.LibraryID},
+	})
 }
 
 // PublishLibraryUpdated announces that a Library's contents changed, scoped to
@@ -312,15 +348,50 @@ func (b *Broker) PublishLibraryUpdated(libraryID string) {
 
 // PublishScanProgress reports a scan advancing over a Library, scoped to that
 // Library (AudienceLibrary) so only subscribers who can see it — and any Admin —
-// receive the progress. Mirrors PublishLibraryUpdated/PublishEnrichProgress:
-// producers publish through this typed helper so they can't set the wrong
-// audience. The terminal snapshot (p.Complete) carries the final counts.
+// receive the progress. Targeted-scan details (Scope label and Added/Removed
+// delta) can name a Rating-hidden Title, so only Admins receive them; non-Admin
+// subscribers of that Library receive the bare progress/completion event without
+// Scope or delta.
 func (b *Broker) PublishScanProgress(p ScanProgress) {
-	b.Publish(Event{
+	if p.Scope == "" && p.Added == 0 && p.Removed == 0 {
+		b.Publish(Event{
+			Type:     TypeScanProgress,
+			Data:     p,
+			Audience: Audience{Kind: AudienceLibrary, LibraryID: p.LibraryID},
+		})
+		return
+	}
+	adminEv := Event{
 		Type:     TypeScanProgress,
 		Data:     p,
+		Audience: Audience{Kind: AudienceAdmin},
+	}
+	memberEv := Event{
+		Type: TypeScanProgress,
+		Data: ScanProgress{
+			LibraryID:   p.LibraryID,
+			TitlesFound: p.TitlesFound,
+			FilesFound:  p.FilesFound,
+			Complete:    p.Complete,
+		},
 		Audience: Audience{Kind: AudienceLibrary, LibraryID: p.LibraryID},
-	})
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch, id := range b.subs {
+		var ev Event
+		if id.IsAdmin {
+			ev = adminEv
+		} else if _, ok := id.Libraries[p.LibraryID]; ok {
+			ev = memberEv
+		} else {
+			continue
+		}
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
 }
 
 // PublishSessionEvent fans out a Playback session lifecycle event as AudienceAdmin

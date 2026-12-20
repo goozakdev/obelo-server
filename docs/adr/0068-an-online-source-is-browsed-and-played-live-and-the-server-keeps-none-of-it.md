@@ -182,3 +182,8 @@ exemption), [ADR-0057](./0057-plugins-implement-a-closed-set-of-extension-points
 (the set of Extension points grows; cursor paging) and
 [ADR-0058](./0058-an-installed-plugin-is-a-wasm-guest-called-through-a-hand-rolled-abi-on-wazero.md)
 (`icon.png`, the domain-suffix allowlist, media fetching) each carry a pointer back here.
+
+> **Amended (thumbnails, 2026-12-04):** an item's `thumbnailUrl` is judged exactly like a media
+> URL before the host connects: https, a host the Plugin's manifest licenses, and no
+> non-public address. The default client also refuses a non-public address at the dial. A
+> thumbnail host that is not on the manifest allowlist is therefore not shown.

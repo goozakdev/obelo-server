@@ -40,7 +40,7 @@ func TestArtworkFetcherSendsUserAgent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, _, err := (HTTPArtworkFetcher{}).Fetch(context.Background(), srv.URL); err != nil {
+	if _, _, err := (HTTPArtworkFetcher{Exempt: exemptAt(srv)}).Fetch(context.Background(), srv.URL); err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	if got != useragent.Default {
@@ -48,7 +48,7 @@ func TestArtworkFetcherSendsUserAgent(t *testing.T) {
 	}
 
 	// An explicit UserAgent overrides the default (the seam a fork or a test uses).
-	if _, _, err := (HTTPArtworkFetcher{UserAgent: "obelo-test/9.9 ( test@example.com )"}).Fetch(context.Background(), srv.URL); err != nil {
+	if _, _, err := (HTTPArtworkFetcher{Exempt: exemptAt(srv), UserAgent: "obelo-test/9.9 ( test@example.com )"}).Fetch(context.Background(), srv.URL); err != nil {
 		t.Fatalf("fetch with override: %v", err)
 	}
 	if got != "obelo-test/9.9 ( test@example.com )" {

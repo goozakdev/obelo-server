@@ -147,3 +147,13 @@ upgrade leave the old one untouched.
 (a same-id install is no longer always refused) and
 [ADR-0059](./0059-the-shipped-metadata-providers-are-bundled-plugins.md) (how an uploaded
 same-id Plugin sits beside boot-time replacement) each carry a pointer back here.
+
+> **Amended (security audit, 2026-12-04), decision 4:** "nothing widens" now includes how far
+> the host trusts a Plugin, not only what it can reach. The preview gains `trustChanges`, one
+> line per change, and an upgrade with any is staged and must be confirmed: a capability added
+> to an extension point (password-sign-in, redirect-sign-in and the rest), an `idToken`
+> declaration removed or pointed at other settings (the host would stop verifying the
+> provider's ID tokens, or verify against other values), a raised `role` or `class`, a raised
+> `callBudgetMillis` or `maxFetchBytes`. Several entries of one kind are compared as one;
+> an unset limit means the host default, so setting one counts as a raise. Confirming re-runs
+> the comparison like every other preview field.

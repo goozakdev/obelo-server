@@ -240,7 +240,7 @@ func (db *DB) ResolveVisibleTitles(titleIDs []string, filter AccessFilter) (map[
 	}
 	// The IN-list placeholders bind first (titleIDs above); the access-clause
 	// placeholders bind after, so append its args last to keep them aligned.
-	accessClause, accessArgs := filter.titleClauses("library_id", "content_rating")
+	accessClause, accessArgs := filter.titleClauses("library_id", "content_rating", "season_id")
 	args = append(args, accessArgs...)
 	rows, err := db.Query(
 		`SELECT `+enrichedTitleColumns+` FROM titles

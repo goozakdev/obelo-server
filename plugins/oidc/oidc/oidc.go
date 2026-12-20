@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	pluginapi "github.com/goozakdev/obelo-server/pluginapi/v1"
@@ -128,6 +129,14 @@ func (p *Provider) AuthorizeURL(ctx context.Context, req pluginapi.SignInAuthori
 	q.Set("nonce", req.Nonce)
 	q.Set("code_challenge", req.CodeChallenge)
 	q.Set("code_challenge_method", req.CodeChallengeMethod)
+	// A step-up (the host re-authenticating a signed-in person): make the issuer ask
+	// again rather than answer from its live session. The host also checks auth_time.
+	if req.Prompt != "" {
+		q.Set("prompt", req.Prompt)
+	}
+	if req.MaxAge > 0 {
+		q.Set("max_age", strconv.Itoa(req.MaxAge))
+	}
 	return pluginapi.SignInAuthorizeResponse{URL: pluginsdk.URLWithQuery(d.AuthorizationEndpoint, q)}, nil
 }
 

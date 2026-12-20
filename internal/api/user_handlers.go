@@ -87,6 +87,8 @@ func handleCreateUser(svc *auth.Service) http.HandlerFunc {
 		case errors.Is(err, auth.ErrUsernameTaken):
 			writeError(w, http.StatusConflict, codeUsernameTaken, "username already taken", nil)
 			return
+		case writeKDFBusy(w, err):
+			return
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, codeInternal,
 				"failed to create user", nil)
@@ -229,7 +231,7 @@ func handleUserSubtree(deps Deps) http.HandlerFunc {
 				writeError(w, http.StatusNotFound, codeNotFound, "resource not found", nil)
 				return
 			}
-			requireMethod(http.MethodPut, handleSetUserPassword(deps.Auth, id))(w, r)
+			requireMethod(http.MethodPut, handleSetUserPassword(deps, id))(w, r)
 			return
 		}
 		if id, ok := strings.CutSuffix(rest, "/libraryAccess"); ok {
@@ -237,7 +239,7 @@ func handleUserSubtree(deps Deps) http.HandlerFunc {
 				writeError(w, http.StatusNotFound, codeNotFound, "resource not found", nil)
 				return
 			}
-			requireMethod(http.MethodPut, handleSetLibraryAccess(deps.Access, id))(w, r)
+			requireMethod(http.MethodPut, handleSetLibraryAccess(deps, id))(w, r)
 			return
 		}
 		if id, ok := strings.CutSuffix(rest, "/onlineSourceAccess"); ok {
@@ -420,6 +422,7 @@ func handleSetRatingCeiling(deps Deps, id string) http.HandlerFunc {
 		if deps.Online != nil {
 			deps.Online.Revalidate(id)
 		}
+		revalidateLive(deps, id)
 		if len(removed) == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -496,13 +499,13 @@ func handleSetOnlineSourceAccess(deps Deps, id string) http.HandlerFunc {
 // The body carries the FULL desired set; granting to an Admin, naming a linked
 // Library for a `remote` User, or naming an unknown Library is rejected, leaving
 // any prior set unchanged.
-func handleSetLibraryAccess(svc *access.Service, id string) http.HandlerFunc {
+func handleSetLibraryAccess(deps Deps, id string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req setLibraryAccessRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		err := svc.SetLibraryAccess(id, req.LibraryIDs)
+		err := deps.Access.SetLibraryAccess(id, req.LibraryIDs)
 		switch {
 		case errors.Is(err, access.ErrUserNotFound):
 			writeError(w, http.StatusNotFound, codeNotFound, "user not found", nil)
@@ -524,7 +527,22 @@ func handleSetLibraryAccess(svc *access.Service, id string) http.HandlerFunc {
 				"failed to set library access", nil)
 			return
 		}
+		revalidateLive(deps, id)
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// revalidateLive re-judges what is live for a User whose access just moved: their
+// Playback sessions on Titles they can no longer see end (their stream tokens are
+// revoked with them), and their open /events streams end so the reconnect is
+// authenticated and scoped afresh. Online source sessions are revalidated by the
+// callers that can change them.
+func revalidateLive(deps Deps, userID string) {
+	if deps.Playback != nil {
+		deps.Playback.Revalidate(userID)
+	}
+	if deps.Events != nil {
+		deps.Events.CloseUser(userID)
 	}
 }
 
@@ -552,13 +570,13 @@ func handleDeleteUser(svc *auth.Service, id string) http.HandlerFunc {
 	}
 }
 
-func handleSetUserPassword(svc *auth.Service, id string) http.HandlerFunc {
+func handleSetUserPassword(deps Deps, id string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req setPasswordRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		err := svc.SetPassword(r.Context(), id, req.Password)
+		err := deps.Auth.SetPassword(r.Context(), id, req.Password)
 		switch {
 		case errors.Is(err, auth.ErrInvalidUser):
 			writeError(w, http.StatusBadRequest, codeBadRequest, "password is required", nil)
@@ -566,10 +584,24 @@ func handleSetUserPassword(svc *auth.Service, id string) http.HandlerFunc {
 		case errors.Is(err, auth.ErrUserNotFound):
 			writeError(w, http.StatusNotFound, codeNotFound, "user not found", nil)
 			return
+		case writeKDFBusy(w, err):
+			return
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, codeInternal,
 				"failed to set password", nil)
 			return
+		}
+		// A reset is how a lost or stolen credential is cut off: what the old one
+		// opened must not keep running. (Revoking the sessions themselves is
+		// SetPassword's business; the open streams and live playback are the API's.)
+		if deps.Playback != nil {
+			deps.Playback.EndUser(id)
+		}
+		if deps.Online != nil {
+			deps.Online.EndUser(id)
+		}
+		if deps.Events != nil {
+			deps.Events.CloseUser(id)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

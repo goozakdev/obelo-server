@@ -333,6 +333,62 @@ func TestARevocationVoidsAnApprovedDeviceCode(t *testing.T) {
 	}
 }
 
+// TestAnAdminPasswordResetEndsEverySession: the reset is recovery, so a bearer
+// token, a stream token and an approved-but-uncollected device pairing made under
+// the old password all die with it. Another User's sessions are untouched.
+func TestAnAdminPasswordResetEndsEverySession(t *testing.T) {
+	svc, clock, admin := newFixture(t)
+	ctx := context.Background()
+	dev := auth.DeviceInput{Name: "Laptop", Platform: "macos", ClientID: "laptop-1"}
+
+	login, err := svc.Login(ctx, "admin", "correct-horse-battery", dev, "203.0.113.5")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	stream, err := svc.MintStreamToken("session-a", admin.ID)
+	if err != nil {
+		t.Fatalf("mint stream token: %v", err)
+	}
+	start, err := svc.StartDeviceAuth(tvDevice(), tvSourceIP)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := svc.ApproveDeviceCode(start.UserCode, admin.ID); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	other, err := svc.CreateUser(ctx, "other", "other-password-1", auth.RoleMember)
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	otherLogin, err := svc.Login(ctx, "other", "other-password-1", dev, "203.0.113.6")
+	if err != nil {
+		t.Fatalf("other login: %v", err)
+	}
+
+	if err := svc.SetPassword(ctx, admin.ID, "a-new-password-1"); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+
+	if _, err := svc.Authenticate(login.Token); err == nil {
+		t.Error("a bearer token issued before the reset still authenticates")
+	}
+	if _, ok := svc.VerifyStreamToken(stream.Token, "session-a"); ok {
+		t.Error("a stream token minted before the reset still verifies")
+	}
+	clock.advance(deviceAuthPollGap)
+	if res, err := svc.RedeemDeviceCode(start.DeviceCode); err == nil || res.Token != "" {
+		t.Errorf("a device pairing approved before the reset still minted a session (err %v)", err)
+	}
+	if _, err := svc.Authenticate(otherLogin.Token); err != nil {
+		t.Errorf("another User's session was ended by the reset: %v", err)
+	}
+	_ = other
+	if _, err := svc.Login(ctx, "admin", "a-new-password-1", dev, "203.0.113.5"); err != nil {
+		t.Errorf("login with the new password: %v", err)
+	}
+}
+
 // racingDeletes holds every CountAdmins call until two have been made, so two
 // deletes both finish their checks before either deletes anything.
 type racingDeletes struct {

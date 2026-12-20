@@ -34,7 +34,8 @@ import (
 // with an asymmetric algorithm, and its iss is the issuer, its aud names the
 // client id (with azp naming it too when there are several audiences, or when
 // there is an azp at all), its nonce is the one this server minted for the round
-// trip, its exp has not passed, and neither its nbf nor its iat is still to come.
+// trip, its exp has not passed, and neither its nbf nor its iat is still to come. A re-authentication also demands an
+// auth_time inside a short window (verifyFresh).
 
 // idTokenClaims is what the host takes from a verified token.
 type idTokenClaims struct {
@@ -80,7 +81,15 @@ func newIDTokenVerifier() *idTokenVerifier {
 
 // verify checks raw against issuer, clientID and nonce and answers its claims.
 func (v *idTokenVerifier) verify(ctx context.Context, raw, issuer, clientID, nonce string) (idTokenClaims, error) {
-	return v.check(ctx, raw, issuer, clientID, nonce, false)
+	return v.check(ctx, raw, issuer, clientID, nonce, false, 0)
+}
+
+// verifyFresh is verify for a re-authentication: the token must also say, in auth_time,
+// that the person authenticated no longer than maxAge ago (within the clock skew). A
+// token with no auth_time cannot show that and is refused, so an issuer that answers
+// from a live session without asking the person again gets nothing past this.
+func (v *idTokenVerifier) verifyFresh(ctx context.Context, raw, issuer, clientID, nonce string, maxAge time.Duration) (idTokenClaims, error) {
+	return v.check(ctx, raw, issuer, clientID, nonce, false, maxAge)
 }
 
 // verifyRefreshed checks an ID token a refresh answered, exactly as verify does
@@ -88,10 +97,10 @@ func (v *idTokenVerifier) verify(ctx context.Context, raw, issuer, clientID, non
 // trip this server started, so there is none to compare, and OpenID Connect
 // has a refreshed token carry none of its own.
 func (v *idTokenVerifier) verifyRefreshed(ctx context.Context, raw, issuer, clientID string) (idTokenClaims, error) {
-	return v.check(ctx, raw, issuer, clientID, "", true)
+	return v.check(ctx, raw, issuer, clientID, "", true, 0)
 }
 
-func (v *idTokenVerifier) check(ctx context.Context, raw, issuer, clientID, nonce string, refreshed bool) (idTokenClaims, error) {
+func (v *idTokenVerifier) check(ctx context.Context, raw, issuer, clientID, nonce string, refreshed bool, maxAuthAge time.Duration) (idTokenClaims, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
 		return idTokenClaims{}, errors.New("the ID token is not a compact JWS")
@@ -122,6 +131,7 @@ func (v *idTokenVerifier) check(ctx context.Context, raw, issuer, clientID, nonc
 		Expiry            *json.Number    `json:"exp"`
 		NotBefore         *json.Number    `json:"nbf"`
 		IssuedAt          *json.Number    `json:"iat"`
+		AuthTime          *json.Number    `json:"auth_time"`
 		PreferredUsername string          `json:"preferred_username"`
 		Groups            json.RawMessage `json:"groups"`
 	}
@@ -157,6 +167,11 @@ func (v *idTokenVerifier) check(ctx context.Context, raw, issuer, clientID, nonc
 	if err := v.notYet(c.IssuedAt, "iat"); err != nil {
 		return idTokenClaims{}, err
 	}
+	if maxAuthAge > 0 {
+		if err := v.freshlyAuthenticated(c.AuthTime, maxAuthAge); err != nil {
+			return idTokenClaims{}, err
+		}
+	}
 	subject := strings.TrimSpace(c.Subject)
 	if subject == "" {
 		return idTokenClaims{}, errors.New("the ID token names no subject")
@@ -187,6 +202,26 @@ func (v *idTokenVerifier) notYet(claim *json.Number, name string) error {
 	}
 	if v.now().Add(idTokenLeeway).Before(time.Unix(int64(at), 0)) {
 		return fmt.Errorf("the ID token's %s is still to come", name)
+	}
+	return nil
+}
+
+// freshlyAuthenticated refuses an auth_time that is missing, still to come beyond the
+// skew, or older than maxAge plus the skew.
+func (v *idTokenVerifier) freshlyAuthenticated(claim *json.Number, maxAge time.Duration) error {
+	if claim == nil {
+		return errors.New("the ID token has no auth_time, so it does not show a fresh authentication")
+	}
+	at, err := claim.Float64()
+	if err != nil {
+		return errors.New("the ID token's auth_time is not a number")
+	}
+	authenticated := time.Unix(int64(at), 0)
+	if v.now().Add(idTokenLeeway).Before(authenticated) {
+		return errors.New("the ID token's auth_time is still to come")
+	}
+	if v.now().Sub(authenticated) > maxAge+idTokenLeeway {
+		return errors.New("the ID token's auth_time is older than a re-authentication allows")
 	}
 	return nil
 }

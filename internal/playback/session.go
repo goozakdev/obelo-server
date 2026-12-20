@@ -406,7 +406,8 @@ func (m *Manager) CheckStreamLimitReplacing(userID, deviceID string, maxStreams 
 
 // replaceTargetLocked resolves a replacesSessionId to the session it may replace, or
 // "" when it may replace nothing: an unknown or expired id, one already replaced, or
-// one that is not this User's on this Device. The caller holds m.mu.
+// one that is not this User's on this Device, or any while this Device already has a
+// session bridging a swap. The caller holds m.mu.
 func (m *Manager) replaceTargetLocked(userID, deviceID, id string) string {
 	if id == "" {
 		return ""
@@ -414,6 +415,15 @@ func (m *Manager) replaceTargetLocked(userID, deviceID, id string) string {
 	s, ok := m.sessions[id]
 	if !ok || s.replaced || s.UserID != userID || s.DeviceID != deviceID {
 		return ""
+	}
+	// One session bridges a swap per Device (ADR-0071 §5). While another of this
+	// Device's sessions is still replaced-in-grace its encode runs outside the cap, so
+	// a second swap would leave two; the negotiation is then a plain new session, held
+	// to the stream limit and the cap like any other.
+	for oid, o := range m.sessions {
+		if o.replaced && oid != id && o.UserID == userID && o.DeviceID == deviceID {
+			return ""
+		}
 	}
 	return id
 }
@@ -708,6 +718,9 @@ func (m *Manager) CreateGoverned(in CreateInput, d Decision) (Session, error) {
 	// before the replacement takes its own, so the load never reads 2.
 	if old, ok := m.sessions[target]; ok {
 		old.replaced = true
+		if ort := m.runtimes[target]; ort != nil {
+			ort.superseded.Store(true)
+		}
 		if meteredTranscode(old.Tier, old.VideoCopy, old.AudioOnly, old.IsRelay()) && !old.slotFreed {
 			old.slotFreed = true
 			m.releaseTranscodeSlot()
@@ -885,6 +898,19 @@ func (m *Manager) SessionIDsForDevice(userID, deviceID string) []string {
 		}
 	}
 	return ids
+}
+
+// sessionsOf returns a snapshot of the live sessions userID holds.
+func (m *Manager) sessionsOf(userID string) []Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Session
+	for _, s := range m.sessions {
+		if s.UserID == userID {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Touch refreshes a session's LastSeen timestamp, the keepalive signal. Issue 08

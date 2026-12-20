@@ -104,6 +104,16 @@ type SignInAuthorizeRequest struct {
 	// RedirectURI is where the provider must send the browser back to: the host's
 	// own callback.
 	RedirectURI string `json:"redirectUri"`
+	// Prompt and MaxAge mark the request as a step-up: the host is re-authenticating
+	// a signed-in person, and an identity provider that answers from a live session
+	// without asking would defeat the point. Prompt is the OpenID Connect prompt value
+	// to send ("login", always, when set) and MaxAge the longest, in seconds, since
+	// the person last authenticated that the host will accept. A provider with an
+	// equivalent puts them on the URL; absent (a plain sign-in or attach) it sends
+	// neither. The host also checks the ID token's auth_time, so a provider that
+	// ignores these gets its token refused rather than trusted.
+	Prompt string `json:"prompt,omitempty"`
+	MaxAge int    `json:"maxAge,omitempty"`
 }
 
 // SignInAuthorizeResponse is the URL the browser is sent to.

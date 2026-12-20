@@ -148,8 +148,8 @@ func (s *Service) signInExternally(ctx context.Context, username, password strin
 // the same new-Member rule and the same ErrUsernameCollision — and issues the
 // same session a login does.
 func (s *Service) SignInExternal(providerID string, answer ExternalAnswer, dev DeviceInput) (LoginResult, error) {
-	if dev.ClientID == "" {
-		return LoginResult{}, ErrDeviceClientIDRequired
+	if err := ValidateDevice(dev); err != nil {
+		return LoginResult{}, err
 	}
 	user, err := s.resolveExternalIdentity(providerID, answer)
 	if err != nil {
@@ -325,13 +325,14 @@ func (s *Service) checkWithProvider(ctx context.Context, providerID, username, p
 	if provider == nil {
 		return ExternalAnswer{}, ErrUnknownSignInProvider
 	}
-	if err := s.refuseLogin(username, clientIP); err != nil {
+	reserved, err := s.refuseLogin(username, clientIP)
+	if err != nil {
 		return ExternalAnswer{}, err
 	}
 	answer, ok := provider.CheckPassword(ctx, username, password)
 	if !ok {
-		s.chargeLoginFailure(username, clientIP)
 		return ExternalAnswer{}, ErrInvalidCredentials
 	}
+	reserved.refund()
 	return answer, nil
 }

@@ -1,6 +1,6 @@
 -- Per-User grants of an Online source (ADR-0068, Q3). A source is a Plugin's slug,
--- not a row anywhere, so source_id has no foreign key: a grant to a source that was
--- uninstalled simply names nothing until the Plugin is back. A User holding a Rating
+-- not a row anywhere, so source_id has no foreign key. Uninstalling the Plugin
+-- deletes its grants (store.deletePluginRows); disabling it keeps them. A User holding a Rating
 -- ceiling holds no grant; the store keeps it so in one transaction (online_source_access.go).
 CREATE TABLE user_online_source_access (
     user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

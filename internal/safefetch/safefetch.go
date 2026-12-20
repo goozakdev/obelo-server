@@ -57,10 +57,12 @@ var ErrRedirectBlocked = errors.New("safefetch: redirect blocked")
 // genuinely needs an internal redirect, the fix is to configure the final URL, not
 // to loosen this.
 //
-// DO NOT "improve" this by also validating the initial URL. The one arguable case
-// is the admin-supplied URL in PUT /titles/{id}/artwork, and it is a much smaller
-// escalation than the provider-initiated shape — an admin can already add any path
-// on disk as a library root — so trading LAN mirrors for it would be a bad deal.
+// DO NOT "improve" CheckRedirect by also validating the initial URL: it cannot tell
+// an operator's mirror from a provider's choice. The first hop of a URL a THIRD
+// PARTY chose (a Plugin's artwork URL, a provider's image candidate) is judged
+// instead by DialGuardedClient, at the dial, with the operator's configured
+// host:port addresses (OperatorAddrs) as the one exemption. A client built any
+// other way keeps the asymmetry described here.
 //
 // A name that will not resolve is refused rather than passed to the transport:
 // failing closed on a lookup error costs a thumbnail, and the alternative leaves
@@ -184,9 +186,10 @@ func Client(timeout time.Duration) *http.Client {
 //
 // The consequence worth stating plainly: applying this at the point of USE rather
 // than only at construction is what makes the policy impossible for the production
-// wiring to bypass. app.go builds enrich.HTTPArtworkFetcher{} with a nil client
-// today, but a future line assigning a bare &http.Client{} would otherwise disarm
-// the whole control with every test still green.
+// wiring to bypass. app.go builds enrich.HTTPArtworkFetcher with a nil client
+// today (carrying only the operator's Exempt addresses; the fetcher builds its own
+// dial-guarded client from them), but a future line assigning a bare &http.Client{}
+// would otherwise disarm the whole control with every test still green.
 //
 // Guard(nil) yields a guarded stand-in for http.DefaultClient — same zero Transport
 // and zero Timeout, which is what the nil-client callers used before.

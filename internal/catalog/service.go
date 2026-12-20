@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/access"
 	"github.com/goozakdev/obelo-server/internal/lyrics"
@@ -28,6 +29,7 @@ var (
 type Store interface {
 	LibraryExists(id string) (bool, error)
 	LibraryByID(id string) (store.Library, error)
+	AllLibraryRoots() ([]store.LibraryRoot, error)
 	// DiscoveryCatalog is the Movie/Show facts the Discovery row engine groups by.
 	DiscoveryCatalog(userID string, filter store.AccessFilter) ([]store.DiscoveryItem, error)
 	// TitlesByIDs / ShowsByIDs bulk-read the entities of a Discovery row's items.
@@ -45,6 +47,10 @@ type Store interface {
 	// chain — is missing), so the direct-file download can apply the caller's
 	// Scope to a route that never loads a Title.
 	LibraryAndRatingOfFile(fileID string) (libraryID, contentRating string, err error)
+	// ShowRatingOfFile is the enriched rating of the Show owning the File's
+	// Episode ("" for a non-Episode or an unrated Show), the other half of an
+	// Episode's effective rating.
+	ShowRatingOfFile(fileID string) (string, error)
 	// GenresForTitles bulk-reads enriched genres for a page of Titles, keyed by
 	// id, so a browse list attaches genres without an N+1 query.
 	GenresForTitles(titleIDs []string) (map[string][]string, error)
@@ -84,6 +90,7 @@ type Store interface {
 	// Title / browse-parent id belongs to, so an out-of-scope entity's artwork is
 	// hidden as 404 (ErrNotFound for an unknown id).
 	LibraryOfTitle(id string) (string, error)
+	LibraryAndRatingOfTitle(id string) (libraryID, contentRating, showRating string, err error)
 	LibraryOfEntity(entityType, id string) (string, error)
 	// Hand-editing + Locked fields (external-metadata-enrichment issue 04). An
 	// Admin's PUT /metadata writes each supplied field and Locks it; DELETE
@@ -197,6 +204,7 @@ type Store interface {
 	// serve guard checks against the caller's Scope.
 	PersonArtworkByRef(personRef, role string) (store.Artwork, error)
 	LibrariesCreditingPerson(personRef string) ([]string, error)
+	PersonVisible(personRef string, filter store.AccessFilter) (bool, error)
 	// EntityArtworkVersionsForMany bulk-reads a per-entity artwork cache-bust
 	// version (newest entity_artwork added_at), keyed by id, so a browse client
 	// reloads a parent poster only when its fetched image actually changed.
@@ -238,12 +246,185 @@ func NewService(s Store, artworkDir string) *Service {
 // serve. Fetched/uploaded artwork is stored relative to the artwork cache dir (so
 // the DB is portable across data-dir moves); such a relative path is joined onto
 // artworkDir. An already-absolute path — local media-adjacent artwork, or a legacy
-// pre-relativization row — is returned unchanged. An empty path stays empty.
+// pre-relativization row — is accepted only when it resolves inside artworkDir or
+// a known Library root (when backed by a store). An empty path stays empty.
 func (s *Service) ResolveArtworkPath(p string) string {
-	if p == "" || filepath.IsAbs(p) {
+	if p == "" {
+		return ""
+	}
+	if !filepath.IsAbs(p) {
+		// A cache-relative name is one plain element directly under artworkDir. Anything
+		// else (a ".." walk, a separator) resolves to a name that is never a file, not to
+		// "": http.ServeFile("") would serve a directory.
+		if !filepath.IsLocal(p) || strings.ContainsAny(p, `/\`) {
+			return filepath.Join(s.artworkDir, ".refused")
+		}
+		return filepath.Join(s.artworkDir, p)
+	}
+	if s.store == nil {
 		return p
 	}
-	return filepath.Join(s.artworkDir, p)
+	if s.absArtworkContained(p) {
+		return p
+	}
+	return filepath.Join(s.artworkDir, ".refused")
+}
+
+// LibraryRoots returns the configured filesystem root paths for libraryID.
+func (s *Service) LibraryRoots(libraryID string) ([]string, error) {
+	if s.store == nil || libraryID == "" {
+		return nil, nil
+	}
+	lib, err := s.store.LibraryByID(libraryID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(lib.Roots))
+	for _, r := range lib.Roots {
+		if r.Path != "" {
+			out = append(out, r.Path)
+		}
+	}
+	return out, nil
+}
+
+// OpenArtworkForTitle opens stored artwork path p safely via os.OpenRoot,
+// confining relative paths to artworkDir and absolute paths to artworkDir or
+// the owning Title's Library roots. Symlinks escaping those roots are refused.
+func (s *Service) OpenArtworkForTitle(titleID, p string) (*os.File, os.FileInfo, error) {
+	var roots []string
+	if s.store != nil && titleID != "" {
+		if libID, err := s.store.LibraryOfTitle(titleID); err == nil {
+			if lr, err := s.LibraryRoots(libID); err == nil {
+				roots = append(roots, lr...)
+			}
+		}
+	}
+	return s.openArtworkInRoots(p, roots)
+}
+
+// OpenArtworkForEntity opens stored artwork path p safely via os.OpenRoot,
+// confining relative paths to artworkDir and absolute paths to artworkDir or
+// the owning entity's Library roots.
+func (s *Service) OpenArtworkForEntity(entityType, entityID, p string) (*os.File, os.FileInfo, error) {
+	var roots []string
+	if s.store != nil && entityID != "" {
+		if libID, err := s.store.LibraryOfEntity(entityType, entityID); err == nil {
+			if lr, err := s.LibraryRoots(libID); err == nil {
+				roots = append(roots, lr...)
+			}
+		}
+	}
+	return s.openArtworkInRoots(p, roots)
+}
+
+// OpenArtworkForPerson opens a cached cast headshot safely inside artworkDir.
+func (s *Service) OpenArtworkForPerson(p string) (*os.File, os.FileInfo, error) {
+	return s.openArtworkInRoots(p, nil)
+}
+
+func (s *Service) openArtworkInRoots(p string, libraryRoots []string) (*os.File, os.FileInfo, error) {
+	if p == "" {
+		return nil, nil, os.ErrNotExist
+	}
+	if !filepath.IsAbs(p) {
+		if s.artworkDir == "" || !filepath.IsLocal(p) || strings.ContainsAny(p, `/\`) {
+			return nil, nil, os.ErrNotExist
+		}
+		return openRegularInRoot(s.artworkDir, p)
+	}
+	candidates := make([]string, 0, len(libraryRoots)+1)
+	if s.artworkDir != "" {
+		candidates = append(candidates, s.artworkDir)
+	}
+	candidates = append(candidates, libraryRoots...)
+	for _, rootDir := range candidates {
+		if rootDir == "" {
+			continue
+		}
+		if f, fi, err := openAbsInRoot(rootDir, p); err == nil {
+			return f, fi, nil
+		}
+	}
+	return nil, nil, os.ErrNotExist
+}
+
+func openAbsInRoot(rootDir, absPath string) (*os.File, os.FileInfo, error) {
+	if rel, err := filepath.Rel(rootDir, absPath); err == nil && filepath.IsLocal(rel) && rel != "." {
+		if f, fi, err := openRegularInRoot(rootDir, rel); err == nil {
+			return f, fi, nil
+		}
+	}
+	if rroot, err := filepath.EvalSymlinks(rootDir); err == nil && rroot != rootDir {
+		if rel, err := filepath.Rel(rroot, absPath); err == nil && filepath.IsLocal(rel) && rel != "." {
+			return openRegularInRoot(rroot, rel)
+		}
+	}
+	return nil, nil, os.ErrNotExist
+}
+
+func openRegularInRoot(rootDir, rel string) (*os.File, os.FileInfo, error) {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	fi, err := root.Stat(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil, os.ErrNotExist
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi2, err := f.Stat()
+	if err != nil || !fi2.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, os.ErrNotExist
+	}
+	return f, fi2, nil
+}
+
+func (s *Service) absArtworkContained(p string) bool {
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	fi, err := os.Stat(resolved)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if s.artworkDir != "" && resolvedUnderDir(s.artworkDir, resolved) {
+		return true
+	}
+	roots, err := s.store.AllLibraryRoots()
+	if err != nil {
+		return false
+	}
+	for _, r := range roots {
+		if r.Path != "" && resolvedUnderDir(r.Path, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvedUnderDir(dir, resolvedTarget string) bool {
+	rdir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rdir, resolvedTarget)
+	if err != nil || rel == "." || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // Sort is the requested ordering for a title listing, parsed from the API
@@ -373,7 +554,7 @@ func (s *Service) GetTitle(scope access.Scope, id string) (store.TitleDetail, er
 	}
 	// A Title in a Library the caller may not access, or above their Rating
 	// ceiling, is hidden as 404 (existence-hiding). No-op under an all-access scope.
-	if !scope.AllowsLibrary(d.LibraryID) || !scope.AllowsRating(d.ContentRating) {
+	if !scope.AllowsLibrary(d.LibraryID) || !scope.AllowsTitleRating(d.ContentRating, d.ShowContentRating) {
 		return store.TitleDetail{}, ErrNotFound
 	}
 	return d, nil
@@ -395,25 +576,26 @@ func (s *Service) getTitleDetail(id string) (store.TitleDetail, error) {
 	return d, nil
 }
 
-// guardTitle returns ErrNotFound when a Title is unknown or its Library is
-// outside the Scope — the cheap visibility check the artwork read uses (no full
-// detail load). No-op under an all-access scope.
+// guardTitle returns ErrNotFound when a Title is unknown, its Library is
+// outside the Scope, or its effective rating (own rating and, for Episodes,
+// parent Show rating) is above the caller's Rating ceiling.
 func (s *Service) guardTitle(scope access.Scope, titleID string) error {
-	lib, err := s.store.LibraryOfTitle(titleID)
+	lib, ownRating, showRating, err := s.store.LibraryAndRatingOfTitle(titleID)
 	if errors.Is(err, store.ErrNotFound) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if !scope.AllowsLibrary(lib) {
+	if !scope.AllowsLibrary(lib) || !scope.AllowsTitleRating(ownRating, showRating) {
 		return ErrNotFound
 	}
 	return nil
 }
 
 // guardEntity is guardTitle for a browse parent (Show/Season/Artist/Album):
-// ErrNotFound when the entity is unknown or its Library is outside the Scope.
+// ErrNotFound when the entity is unknown, its Library is outside the Scope, or
+// (for Show/Season) its Show's enriched rating is above the caller's ceiling.
 func (s *Service) guardEntity(scope access.Scope, entityType, entityID string) error {
 	lib, err := s.store.LibraryOfEntity(entityType, entityID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -425,7 +607,37 @@ func (s *Service) guardEntity(scope access.Scope, entityType, entityID string) e
 	if !scope.AllowsLibrary(lib) {
 		return ErrNotFound
 	}
+	if scope.RatingCeiling > 0 {
+		switch entityType {
+		case store.EntityShow:
+			if !s.showRatingAllowed(scope, entityID) {
+				return ErrNotFound
+			}
+		case store.EntitySeason:
+			season, err := s.store.SeasonByID(entityID)
+			if errors.Is(err, store.ErrNotFound) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if !s.showRatingAllowed(scope, season.ShowID) {
+				return ErrNotFound
+			}
+		}
+	}
 	return nil
+}
+
+// AllowsEntity reports whether the given entity ("title", "show", "season",
+// "artist", "album") is visible under scope (Library grant AND Rating ceiling).
+// Used by the relay artwork fallback so mirrored above-ceiling items are never
+// fetched from the sharer.
+func (s *Service) AllowsEntity(scope access.Scope, kind, entityID string) bool {
+	if kind == "title" {
+		return s.guardTitle(scope, entityID) == nil
+	}
+	return s.guardEntity(scope, kind, entityID) == nil
 }
 
 // FileByID returns one File (with its Streams) by id, or ErrNotFound. It backs
@@ -458,7 +670,13 @@ func (s *Service) FileByID(scope access.Scope, id string) (store.File, error) {
 	if err != nil {
 		return store.File{}, err
 	}
-	if !scope.AllowsLibrary(lib) || !scope.AllowsRating(rating) {
+	// An Episode's effective rating is the stricter of its own and its Show's; a
+	// failed lookup of the Show's rating is an error, never "unrated".
+	showRating, err := s.store.ShowRatingOfFile(id)
+	if err != nil {
+		return store.File{}, err
+	}
+	if !scope.AllowsLibrary(lib) || !scope.AllowsTitleRating(rating, showRating) {
 		return store.File{}, ErrNotFound
 	}
 	f, err := s.store.FileByID(id)
@@ -1214,6 +1432,15 @@ func (s *Service) Episodes(scope access.Scope, seasonID string) (store.Season, [
 	if !s.showRatingAllowed(scope, season.ShowID) {
 		return store.Season{}, nil, ErrNotFound
 	}
+	if scope.RatingCeiling > 0 {
+		filtered := eps[:0]
+		for _, ep := range eps {
+			if scope.AllowsTitleRating(ep.ContentRating, "") {
+				filtered = append(filtered, ep)
+			}
+		}
+		eps = filtered
+	}
 	return season, eps, nil
 }
 
@@ -1338,6 +1565,15 @@ func (s *Service) Tracks(scope access.Scope, albumID string) (store.Album, store
 	case len(tracks) > 0 && !scope.AllowsLibrary(tracks[0].LibraryID):
 		return store.Album{}, store.Artist{}, nil, ErrNotFound
 	}
+	if scope.RatingCeiling > 0 {
+		filtered := tracks[:0]
+		for _, t := range tracks {
+			if scope.AllowsTitleRating(t.ContentRating, "") {
+				filtered = append(filtered, t)
+			}
+		}
+		tracks = filtered
+	}
 	return album, artist, tracks, nil
 }
 
@@ -1453,19 +1689,12 @@ func (s *Service) EntityArtwork(scope access.Scope, entityType, entityID, role s
 // person credited by no Title (unknown ref) is ErrNotFound. No-op access under an
 // all-access scope, which still requires a cached photo to serve (cast-photos/01).
 func (s *Service) PersonArtwork(scope access.Scope, personRef, role string) (store.Artwork, error) {
-	libs, err := s.store.LibrariesCreditingPerson(personRef)
+	visible, err := s.store.PersonVisible(personRef, scope.StoreFilter())
 	if err != nil {
 		return store.Artwork{}, err
 	}
-	allowed := false
-	for _, lib := range libs {
-		if scope.AllowsLibrary(lib) {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		return store.Artwork{}, ErrNotFound // unknown ref, or every crediting Library is out of scope
+	if !visible {
+		return store.Artwork{}, ErrNotFound // unknown ref, or every crediting Title/Show is out of scope
 	}
 	a, err := s.store.PersonArtworkByRef(personRef, role)
 	if errors.Is(err, store.ErrNotFound) {

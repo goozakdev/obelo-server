@@ -274,6 +274,9 @@ the row has no more.
   kept; a very long duration is not malformed.
 - **Thumbnails.** The host fetches `thumbnailUrl` itself, through its guarded
   client, and serves the bytes from its own origin. They are never written to disk.
+  The URL is judged like a media URL before the host connects: `https`, a host your
+  manifest's network allowlist licenses, and no non-public address. A thumbnail on a
+  host you did not list is not shown, so list your image CDN.
 - **The query.** The host trims the search query, cuts it to **200** characters and
   never sends you an empty one.
 - **The row call.** A `rowId` outside the id rules (the ids `.` and `..` are
@@ -629,7 +632,7 @@ for a plugin that paces itself:
 {
   "id": "musicbrainz",
   "name": "MusicBrainz",
-  "version": "1.1.22",
+  "version": "1.1.23",
   "apiVersion": 1,
   "description": "Authoritative open music encyclopedia: artists, albums, and tracks. No API key required.",
   "docsUrl": "https://musicbrainz.org/doc/MusicBrainz_API",

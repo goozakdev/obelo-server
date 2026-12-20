@@ -76,6 +76,10 @@ type subtitleFetchResponse struct {
 // degradation, ADR-0001).
 func handleSubtitleSearch(deps Deps, titleID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if callerIsRemote(r) {
+			writeError(w, http.StatusForbidden, codeForbidden, "a linked server cannot search for subtitles", nil)
+			return
+		}
 		scope, ok := mustScope(w, r)
 		if !ok {
 			return
@@ -121,6 +125,10 @@ func handleSubtitleSearch(deps Deps, titleID string) http.HandlerFunc {
 // decision-style entry so the client can enable it at once.
 func handleSubtitleFetch(deps Deps, titleID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if callerIsRemote(r) {
+			writeError(w, http.StatusForbidden, codeForbidden, "a linked server cannot fetch subtitles", nil)
+			return
+		}
 		scope, ok := mustScope(w, r)
 		if !ok {
 			return

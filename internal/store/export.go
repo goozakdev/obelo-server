@@ -89,16 +89,27 @@ type exportSource struct {
 	where   string
 	updated string
 	id      string
-	scan    func(*sql.Rows) (ExportEntity, error)
+	// access narrows the source to what the caller's Rating ceiling lets a peer
+	// learn; nil leaves the source unrestricted (it has no rated rows).
+	access func(AccessFilter) (string, []any)
+	scan   func(*sql.Rows) (ExportEntity, error)
 }
 
 // ExportLibrary returns one page of the Library's export feed strictly after
 // `after`, at most limit rows, ordered by (updated_at, type, id). It reads
 // limit+1 rows per source to detect HasMore without a count.
 //
+// The AccessFilter applies the caller's Rating ceiling: a Title or Episode above
+// it (an Episode's rating being the stricter of its own and its Show's), a Show or
+// Season above it, and every Edition, File and Stream beneath an excluded Title
+// are left out of the feed, not tombstoned — the peer is never told they exist. A
+// tombstone is a row that CHANGED; a ceiling change touches no row, so no
+// incremental pull would carry one. The peer's mirror drops rows that vanish on
+// its next full pull (ApplyMirror prunes there).
+//
 // It does NOT check that the Library exists or that the caller may see it —
 // that is the service/handler's job, exactly as for ListTitles.
-func (db *DB) ExportLibrary(libraryID string, after ExportCursor, limit int) (ExportPage, error) {
+func (db *DB) ExportLibrary(libraryID string, filter AccessFilter, after ExportCursor, limit int) (ExportPage, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -106,7 +117,7 @@ func (db *DB) ExportLibrary(libraryID string, after ExportCursor, limit int) (Ex
 	sources := exportSources()
 	var all []ExportEntity
 	for _, src := range sources {
-		rows, err := db.queryExportSource(libraryID, src, after, limit+1)
+		rows, err := db.queryExportSource(libraryID, src, filter, after, limit+1)
 		if err != nil {
 			return ExportPage{}, err
 		}
@@ -138,9 +149,14 @@ func (db *DB) ExportLibrary(libraryID string, after ExportCursor, limit int) (Ex
 }
 
 // queryExportSource runs one source's keyset query.
-func (db *DB) queryExportSource(libraryID string, src exportSource, after ExportCursor, limit int) ([]ExportEntity, error) {
+func (db *DB) queryExportSource(libraryID string, src exportSource, filter AccessFilter, after ExportCursor, limit int) ([]ExportEntity, error) {
 	where := src.where
 	args := []any{libraryID}
+	if src.access != nil {
+		clause, accessArgs := src.access(filter)
+		where += clause
+		args = append(args, accessArgs...)
+	}
 
 	if !after.IsZero() {
 		// Within one source the type is constant, so the three-way tuple
@@ -250,7 +266,8 @@ func exportSources() []exportSource {
 			query:   `SELECT updated_at, id, title, year, sort_title, identity_key, tmdb_id, imdb_id, needs_review, hidden, added_at FROM shows`,
 			where:   "library_id = ?",
 			updated: "updated_at", id: "id",
-			scan: scanExportShow,
+			access: func(f AccessFilter) (string, []any) { return f.showRatingClause("id") },
+			scan:   scanExportShow,
 		},
 		{
 			typ: ExportSeason,
@@ -258,7 +275,8 @@ func exportSources() []exportSource {
 			          FROM seasons s JOIN shows sh ON sh.id = s.show_id`,
 			where:   "sh.library_id = ?",
 			updated: "s.updated_at", id: "s.id",
-			scan: scanExportSeason,
+			access: func(f AccessFilter) (string, []any) { return f.showRatingClause("s.show_id") },
+			scan:   scanExportSeason,
 		},
 		{
 			typ:     ExportArtist,
@@ -281,21 +299,24 @@ func exportSources() []exportSource {
 			query:   `SELECT ` + exportTitleColumns + ` FROM titles`,
 			where:   "library_id = ? AND kind = 'movie'",
 			updated: "updated_at", id: "id",
-			scan: scanExportTitleRow(ExportTitle),
+			access: exportTitleAccess("content_rating", "season_id"),
+			scan:   scanExportTitleRow(ExportTitle),
 		},
 		{
 			typ:     ExportEpisode,
 			query:   `SELECT ` + exportTitleColumns + ` FROM titles`,
 			where:   "library_id = ? AND kind = 'episode'",
 			updated: "updated_at", id: "id",
-			scan: scanExportTitleRow(ExportEpisode),
+			access: exportTitleAccess("content_rating", "season_id"),
+			scan:   scanExportTitleRow(ExportEpisode),
 		},
 		{
 			typ:     ExportTrack,
 			query:   `SELECT ` + exportTitleColumns + ` FROM titles`,
 			where:   "library_id = ? AND kind = 'track'",
 			updated: "updated_at", id: "id",
-			scan: scanExportTitleRow(ExportTrack),
+			access: exportTitleAccess("content_rating", "season_id"),
+			scan:   scanExportTitleRow(ExportTrack),
 		},
 		{
 			typ: ExportEdition,
@@ -303,7 +324,8 @@ func exportSources() []exportSource {
 			          FROM editions e JOIN titles t ON t.id = e.title_id`,
 			where:   "t.library_id = ?",
 			updated: "e.updated_at", id: "e.id",
-			scan: scanExportEdition,
+			access: exportTitleAccess("t.content_rating", "t.season_id"),
+			scan:   scanExportEdition,
 		},
 		{
 			typ: ExportFile,
@@ -314,7 +336,8 @@ func exportSources() []exportSource {
 			                       JOIN titles t   ON t.id = e.title_id`,
 			where:   "t.library_id = ?",
 			updated: "f.updated_at", id: "f.id",
-			scan: scanExportFile,
+			access: exportTitleAccess("t.content_rating", "t.season_id"),
+			scan:   scanExportFile,
 		},
 		{
 			typ: ExportStream,
@@ -326,8 +349,19 @@ func exportSources() []exportSource {
 			                          JOIN titles t   ON t.id = e.title_id`,
 			where:   "t.library_id = ?",
 			updated: "st.updated_at", id: "st.id",
-			scan: scanExportStream,
+			access: exportTitleAccess("t.content_rating", "t.season_id"),
+			scan:   scanExportStream,
 		},
+	}
+}
+
+// exportTitleAccess is the access predicate for a source over (or joined to) the
+// titles table: the Title's own Rating plus, for an Episode, its Show's.
+func exportTitleAccess(ratingCol, seasonCol string) func(AccessFilter) (string, []any) {
+	return func(f AccessFilter) (string, []any) {
+		rc, ra := f.titleRatingClause(ratingCol)
+		sc, sa := f.episodeShowRatingClause(seasonCol)
+		return rc + sc, append(ra, sa...)
 	}
 }
 

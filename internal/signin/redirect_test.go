@@ -219,3 +219,54 @@ func TestAnIPv4MappedAddressIsItsIPv4Client(t *testing.T) {
 		t.Fatal("the plain-form start survived sixteen more from the same address in its mapped form; want it given up as the client's oldest")
 	}
 }
+
+// recordingProvider is a plain redirect provider that keeps the last authorize
+// request it was handed.
+type recordingProvider struct {
+	plainProvider
+	last *pluginapi.SignInAuthorizeRequest
+}
+
+func (p recordingProvider) AuthorizeURL(ctx context.Context, req pluginapi.SignInAuthorizeRequest) (pluginapi.SignInAuthorizeResponse, error) {
+	*p.last = req
+	return p.plainProvider.AuthorizeURL(ctx, req)
+}
+
+// A re-authentication asks the provider for a fresh authentication; a sign-in and an
+// attach do not.
+func TestOnlyAReauthRoundTripAsksTheProviderToAuthenticateAgain(t *testing.T) {
+	var last pluginapi.SignInAuthorizeRequest
+	reg := pluginapi.NewRegistry()
+	reg.RegisterSignInProvider(pluginapi.SignInProviderRegistration{
+		Descriptor: pluginapi.Descriptor{
+			Slug: "plain", Name: "Plain",
+			Capabilities: []pluginapi.Capability{pluginapi.CapabilityRedirectSignIn},
+		},
+		New: func(pluginapi.Settings) (pluginapi.SignInProvider, error) {
+			return recordingProvider{last: &last}, nil
+		},
+	})
+	r := NewRedirects(reg)
+	ctx := context.Background()
+	const cb = "https://obelo.example/sign-in/callback"
+
+	if _, err := r.StartReauth(ctx, "plain", cb, "client-a", "user-1"); err != nil {
+		t.Fatalf("StartReauth: %v", err)
+	}
+	if last.Prompt != "login" || last.MaxAge <= 0 || last.MaxAge > 600 {
+		t.Fatalf("a re-auth authorize request = prompt %q, maxAge %d; want prompt=login and a short positive max age", last.Prompt, last.MaxAge)
+	}
+
+	for name, start := range map[string]func() error{
+		"sign-in": func() error { _, err := r.Start(ctx, "plain", cb, "client-a"); return err },
+		"attach":  func() error { _, err := r.StartAttach(ctx, "plain", cb, "client-a", "user-1"); return err },
+	} {
+		last = pluginapi.SignInAuthorizeRequest{}
+		if err := start(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if last.Prompt != "" || last.MaxAge != 0 {
+			t.Errorf("a %s authorize request asks for step-up: prompt %q, maxAge %d", name, last.Prompt, last.MaxAge)
+		}
+	}
+}

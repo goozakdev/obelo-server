@@ -567,3 +567,35 @@ module is the same trade this project has made every previous time.
 > (`packageUrl`), not a manifest URL: `manifestUrl` and `signatureUrl` are gone from
 > `CatalogEntry`. Installing an entry is still `Manager.InstallFromURL` unchanged, now fetching one
 > zip, with the same first-hop address check.
+
+> **Amended (security audit, 2026-12-04):** two of the above no longer hold.
+>
+> - **A guest's memory is capped.** The Non-goal "a memory cap per Plugin" is reversed:
+>   `newRuntime` sets wazero's `WithMemoryLimitPages` to 4096 pages (256 MiB), because a guest's
+>   pages are the host's own memory and an uncapped guest took the whole server process down
+>   with the OOM killer, with no strike and no rebuild. A module whose declared **minimum**
+>   memory is above the cap is refused when it is compiled (an install or upgrade is refused
+>   with the module reason); a declared **maximum** above the cap is clamped to it, not
+>   refused. A guest that grows past the cap is told `memory.grow` failed (-1), which its runtime turns into a trap and so
+>   a strike like any other.
+> - **A Plugin-chosen target may not reach CGNAT, this-network or reserved space either.** The
+>   "loopback/RFC1918/link-local" refusal of decision 5 for a target the **Plugin** chose is
+>   `safefetch.IsBlockedAddress`, which adds 100.64.0.0/10 (a tailnet's addresses), 0.0.0.0/8
+>   and 240.0.0.0/4, in both the first-hop lookup and the dial check, as a redirect hop and an
+>   Online source's first URL already were. A tailnet peer is reachable only through a URL the
+>   **operator** typed, which stays exempt.
+
+
+> **Amended (artwork first hop, 2026-12-04):** a URL a metadata Plugin or provider returned
+> as artwork (and the picker thumbnails behind `/providerImage`) is a third party's choice, so
+> the host's own download of it is dial-checked on the FIRST hop too, not only on redirects:
+> `safefetch.DialGuardedClient` refuses a loopback, private, link-local, CGNAT or reserved
+> address at the dial. The one exemption is a host:port the operator configured (a LAN image
+> mirror: `safefetch.OperatorAddrs`, filled from the URLs an Admin entered). Cache file names
+> are now derived from local values only; a Plugin's role or person ref never reaches the
+> filesystem unchecked. A URL the Admin **typed by hand** to set artwork (`PUT …/artwork`) is
+> the operator's own choice and is not dial-checked on the first hop (redirects off it still
+> are). A refused address answers `422 ARTWORK_URL_REFUSED`.
+> (2026-12-05: the client declares the hand-typed case with an explicit `typed` flag on
+> the PUT, defaulting to guarded, so no Plugin or provider response, such as a candidate
+> list, can make a URL exempt.)

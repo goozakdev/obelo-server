@@ -1804,6 +1804,12 @@
         },
         "redirectUri": {
           "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "maxAge": {
+          "type": "integer"
         }
       },
       "required": [

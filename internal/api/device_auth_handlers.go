@@ -94,6 +94,9 @@ func handleDeviceCode(svc *auth.Service) http.HandlerFunc {
 			writeError(w, http.StatusServiceUnavailable, codeDeviceAuthBusy,
 				"too many sign-ins in progress; try again in a few minutes", nil)
 			return
+		case errors.Is(err, auth.ErrInvalidDevice):
+			writeError(w, http.StatusBadRequest, codeBadRequest, auth.DeviceRule, nil)
+			return
 		case errors.Is(err, auth.ErrDeviceClientIDRequired):
 			writeError(w, http.StatusBadRequest, codeBadRequest, "device.clientId is required", nil)
 			return
@@ -214,6 +217,47 @@ func handleDeviceApprove(svc *auth.Service) http.HandlerFunc {
 		var out deviceApproveResponse
 		out.Device.Name = approved.DeviceName
 		out.Device.Platform = approved.DevicePlatform
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// --- POST /auth/device/preview (authenticated) -----------------------------
+
+// handleDevicePreview answers "which device does this code belong to?" without
+// approving anything, so a client can show the requesting device's declared name
+// and platform before a human decides. It goes through the same rate limit and the
+// same single 404 as approve, and returns nothing but the descriptive half of the
+// Device — never the deviceCode, never the User it would be approved for.
+func handleDevicePreview(svc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := identityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, codeUnauthorized, "not authenticated", nil)
+			return
+		}
+		var req deviceApproveRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		pending, err := svc.PreviewDeviceCode(req.UserCode, id.User.ID)
+		switch {
+		case errors.Is(err, auth.ErrTooManyAttempts):
+			writeError(w, http.StatusTooManyRequests, codeTooManyAttempts,
+				"too many incorrect codes; wait a few minutes and try again", nil)
+			return
+		case errors.Is(err, auth.ErrUserCodeUnknown):
+			writeError(w, http.StatusNotFound, codeInvalidUserCode,
+				"that code is not valid; check the code on your TV", nil)
+			return
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, codeInternal,
+				"could not look up the code", nil)
+			return
+		}
+
+		var out deviceApproveResponse
+		out.Device.Name = pending.DeviceName
+		out.Device.Platform = pending.DevicePlatform
 		writeJSON(w, http.StatusOK, out)
 	}
 }

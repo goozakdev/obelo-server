@@ -576,3 +576,74 @@ func TestAnAppliedConfirmedLossyUpgradeMigratesTheSettingsAndTheOrphanIsReported
 		t.Fatalf("needsValue = %v, want token", done.Upgrade.Settings.NeedsValue)
 	}
 }
+
+// A Sign-in provider's trust fields (the idToken declaration, its capabilities, the
+// call budget) are part of what an upgrade must show an Admin (ADR-0069 decision 4).
+func TestAnUpgradeThatChangesWhatTheHostTrustsASignInProviderWithIsStaged(t *testing.T) {
+	plugins.Parallel(t)
+	_, priv := newKey(t)
+	idTokenFields := []pluginapi.SettingsField{
+		{Key: "issuer", Type: pluginapi.FieldURL, Label: "Issuer"},
+		{Key: "client_id", Type: pluginapi.FieldString, Label: "Client id"},
+		{Key: "other_issuer", Type: pluginapi.FieldURL, Label: "Other issuer"},
+	}
+	redirect := func(edit func(*pluginapi.Manifest)) func(string) []byte {
+		return func(v string) []byte {
+			m := plugintest.RedirectSignInManifest("up-signin", "https://idp.example.test/authorize")
+			m.Version = v
+			m.Settings.Fields = append(m.Settings.Fields, idTokenFields...)
+			m.Provides[0].IDToken = &pluginapi.ManifestIDToken{IssuerSetting: "issuer", ClientIDSetting: "client_id"}
+			if edit != nil {
+				edit(&m)
+			}
+			manifest := plugintest.ManifestJSON(t, m)
+			module := variantModule(t, v)
+			sig, err := signing.Sign(priv, upgradePublisher, manifest, module)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, _ := signing.Encode(sig)
+			return plugintest.PackageZip(t, manifest, module, doc)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		next func(*pluginapi.Manifest)
+		want string
+	}{
+		{"the idToken declaration is removed", func(m *pluginapi.Manifest) { m.Provides[0].IDToken = nil }, "idToken"},
+		{"the idToken points at another issuer setting", func(m *pluginapi.Manifest) {
+			m.Provides[0].IDToken = &pluginapi.ManifestIDToken{IssuerSetting: "other_issuer", ClientIDSetting: "client_id"}
+		}, "idToken"},
+		{"password-sign-in is added", func(m *pluginapi.Manifest) {
+			m.Provides[0].Capabilities = append(m.Provides[0].Capabilities, pluginapi.CapabilityPasswordSignIn)
+		}, string(pluginapi.CapabilityPasswordSignIn)},
+		{"the call budget is raised", func(m *pluginapi.Manifest) { m.Provides[0].CallBudgetMillis = 60000 }, "callBudgetMillis"},
+		{"the fetch size is raised", func(m *pluginapi.Manifest) { m.Provides[0].MaxFetchBytes = 8 << 20 }, "maxFetchBytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := previewFixture(t)
+			mustInstall(t, f, redirect(nil)("1.0.0"))
+			before := takeSnapshot(t, f, "up-signin")
+
+			s := staged(t, f, redirect(tc.next)("1.1.0"))
+
+			if len(s.Preview.TrustChanges) != 1 || !strings.Contains(s.Preview.TrustChanges[0], tc.want) {
+				t.Fatalf("trustChanges = %v, want one naming %q", s.Preview.TrustChanges, tc.want)
+			}
+			assertUnchanged(t, f, "up-signin", before)
+			if _, err := f.manager.ConfirmUpgrade(context.Background(), "up-signin", s.Staged); err != nil {
+				t.Fatalf("confirming: %v", err)
+			}
+		})
+	}
+
+	t.Run("nothing changes", func(t *testing.T) {
+		f, _ := previewFixture(t)
+		mustInstall(t, f, redirect(nil)("1.0.0"))
+		got, err := upgrade(f, redirect(nil)("1.1.0"))
+		if err != nil || got.Staged != nil || got.Upgrade == nil {
+			t.Fatalf("a no-change upgrade should apply in one step: %+v / %v", got, err)
+		}
+	})
+}

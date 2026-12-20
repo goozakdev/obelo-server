@@ -36,21 +36,27 @@ type UpgradePreview struct {
 	KeyID            string `json:"keyId,omitempty"`
 	// AuthorUnconfirmed is true whenever the installed copy has no recorded key to
 	// continue: the screen must say the author cannot be confirmed.
-	AuthorUnconfirmed      bool             `json:"authorUnconfirmed"`
-	HostsAdded             []string         `json:"hostsAdded"`
-	HostsRemoved           []string         `json:"hostsRemoved"`
-	ExtensionPointsAdded   []string         `json:"extensionPointsAdded"`
-	ExtensionPointsRemoved []string         `json:"extensionPointsRemoved"`
-	SocketGrantAdded       bool             `json:"socketGrantAdded"`
-	SettingsDropped        []SettingDropped `json:"settingsDropped"`
-	SettingsDeleted        []string         `json:"settingsDeleted"`
+	AuthorUnconfirmed      bool     `json:"authorUnconfirmed"`
+	HostsAdded             []string `json:"hostsAdded"`
+	HostsRemoved           []string `json:"hostsRemoved"`
+	ExtensionPointsAdded   []string `json:"extensionPointsAdded"`
+	ExtensionPointsRemoved []string `json:"extensionPointsRemoved"`
+	SocketGrantAdded       bool     `json:"socketGrantAdded"`
+	// TrustChanges lists, one line each, the manifest changes that widen how far the
+	// host trusts the plugin without adding a host, extension point or socket: a
+	// capability added to an extension point, an idToken declaration removed or
+	// changed, a raised role or class, a raised call budget or fetch size.
+	TrustChanges    []string         `json:"trustChanges"`
+	SettingsDropped []SettingDropped `json:"settingsDropped"`
+	SettingsDeleted []string         `json:"settingsDeleted"`
 }
 
 // widensOrRemoves is true when the new version asks for more than the installed one
 // had, or takes an extension point away. Hosts removed alone change nothing an Admin
 // granted, so they do not count.
 func (p UpgradePreview) widensOrRemoves() bool {
-	return len(p.HostsAdded) > 0 || len(p.ExtensionPointsAdded) > 0 || len(p.ExtensionPointsRemoved) > 0 || p.SocketGrantAdded
+	return len(p.HostsAdded) > 0 || len(p.ExtensionPointsAdded) > 0 || len(p.ExtensionPointsRemoved) > 0 || p.SocketGrantAdded ||
+		len(p.TrustChanges) > 0
 }
 
 // consentEqual is whether two previews ask the Admin to accept the same things. Who

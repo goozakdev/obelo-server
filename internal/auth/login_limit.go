@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 
@@ -70,6 +71,17 @@ const (
 	// no admin unlock to wait on and no state anyone has to clear. If this number
 	// ever needs changing, raise it. Lowering it makes the lockout cheaper to mount.
 	loginUserFailureLimit = 30
+
+	// loginUserMaxKeys caps the number of distinct username buckets held at once.
+	// Together with refund deleting zero-count entries and fixed-size digest keys,
+	// this bounds per-username limiter memory independently of attacker input.
+	loginUserMaxKeys = 4096
+
+	// maxLoginUsernameBytes caps the raw submitted username length before any
+	// Unicode normalization runs. Valid usernames are at most 64 code points;
+	// over-long inputs cannot match any local account and must not spend
+	// unbounded CPU in NFD/NFKD normalization.
+	maxLoginUsernameBytes = 1024
 )
 
 // ErrTooManyLoginAttempts is returned by Login when either failure counter is
@@ -103,20 +115,50 @@ func (e *LoginThrottledError) Error() string { return ErrTooManyLoginAttempts.Er
 func (e *LoginThrottledError) Unwrap() error { return ErrTooManyLoginAttempts }
 
 // refuseLogin reports whether this attempt must be turned away before any
-// credential work happens, returning the error to hand back if so.
+// credential work happens, returning the error to hand back if so. When it admits
+// the attempt it has already CHARGED it, atomically with the check (reserve), and
+// returns the reservation: the caller keeps the charge only if the attempt ends as
+// a failed guess, and refunds it otherwise — a success, a caller who hung up
+// (kdfAbandoned), a store error. Check-then-charge-later let every request in
+// flight before the first failure landed pass the check, so the limits bounded
+// only sequential guessing.
+//
+// The username is counted by loginUserKey, the key the user lookup matches on,
+// so varying the case, width or surrounding whitespace of a name buys no fresh
+// bucket: every way of typing one User is that User's one counter. An empty
+// clientIP means the api layer could not parse a host out of RemoteAddr; every
+// such request shares one bucket, which is stricter than keying them apart and
+// never looser.
 //
 // Both counters are consulted unconditionally, even when the first already says
 // no. Short-circuiting would make the refusal's cost depend on which counter
 // tripped, and a timing difference is exactly the kind of side channel this
 // refusal is otherwise careful not to have.
-func (s *Service) refuseLogin(username, clientIP string) error {
+func (s *Service) refuseLogin(username, clientIP string) (loginReservation, error) {
 	now := s.now()
-	userOK, userRetry := s.loginUserFails.allow(loginUserKey(username), now)
-	ipOK, ipRetry := s.loginIPFails.allow(sourceKey(clientIP), now)
-	if userOK && ipOK {
-		return nil
+	user, userRetry := s.loginUserFails.reserve(loginUserKey(username), now)
+	ip, ipRetry := s.loginIPFails.reserve(sourceKey(clientIP), now)
+	if user != nil && ip != nil {
+		return loginReservation{user: user, ip: ip}, nil
 	}
-	return &LoginThrottledError{RetryAfter: max(userRetry, ipRetry)}
+	// Refused on either counter: hand back the one that did admit, so a refusal
+	// charges nobody.
+	user.refund()
+	ip.refund()
+	return loginReservation{}, &LoginThrottledError{RetryAfter: max(userRetry, ipRetry)}
+}
+
+// loginReservation is the pair of events refuseLogin reserved for one attempt.
+// They are charged up front, before the derivation, so concurrent attempts cannot
+// all pass the check ahead of the first charge; Login refunds them unless the
+// attempt turns out to be a failed guess.
+type loginReservation struct {
+	user, ip *reservation
+}
+
+func (r loginReservation) refund() {
+	r.user.refund()
+	r.ip.refund()
 }
 
 // kdfAbandoned reports whether err is the KDF meter (password.go) saying the
@@ -132,23 +174,16 @@ func kdfAbandoned(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// chargeLoginFailure records one failed attempt against both counters.
-//
-// The username is counted by loginUserKey, the key the user lookup matches on,
-// so varying the case, width or surrounding whitespace of a name buys no fresh
-// bucket: every way of typing one User is that User's one counter.
-//
-// An empty clientIP means the api layer could not parse a host out of
-// RemoteAddr; every such request shares one bucket, which is stricter than
-// keying them apart and never looser.
-func (s *Service) chargeLoginFailure(username, clientIP string) {
-	now := s.now()
-	s.loginUserFails.charge(loginUserKey(username), now)
-	s.loginIPFails.charge(sourceKey(clientIP), now)
-}
-
-// loginUserKey is what the per-username counter keys on: the typed username as
-// a sign-in finds it (localUsername, then store.UsernameKey).
+// loginUserKey is what the per-username counter keys on: a fixed-size SHA-256
+// digest of the normalized username (localUsername, then store.UsernameKey).
+// Inputs longer than maxLoginUsernameBytes are collapsed into a single shared
+// over-long bucket before normalization so an attacker cannot spend unbounded
+// CPU or retain attacker-sized map keys.
 func loginUserKey(username string) string {
-	return store.UsernameKey(localUsername(username))
+	if len(username) > maxLoginUsernameBytes {
+		sum := sha256.Sum256([]byte("\x00overlong-login-username"))
+		return string(sum[:])
+	}
+	sum := sha256.Sum256([]byte(store.UsernameKey(localUsername(username))))
+	return string(sum[:])
 }

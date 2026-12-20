@@ -33,6 +33,27 @@ import (
 // logging it as an error (graceful degradation, ADR-0001).
 var ErrArtworkNotFound = errors.New("enrich: artwork not found")
 
+// ErrArtworkRefused is a fetch the address policy turned away: the URL's first hop (a
+// third party's choice) or a redirect off it named an address it may not reach. It is
+// the Admin's answer for a picked image, as opposed to a fetch that merely failed.
+var ErrArtworkRefused = errors.New("enrich: artwork address refused")
+
+type operatorChosenKey struct{}
+
+// WithOperatorChosenURL marks a Fetch as one of a URL the Admin typed by hand, so the
+// default client does not dial-check its FIRST hop (a LAN image on a NAS is the
+// operator's own choice). Redirects off it are still judged. A URL a provider or
+// Plugin supplied, including a candidate the Admin merely selects, is fetched without
+// this mark and stays checked.
+func WithOperatorChosenURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, operatorChosenKey{}, true)
+}
+
+func operatorChosen(ctx context.Context) bool {
+	v, _ := ctx.Value(operatorChosenKey{}).(bool)
+	return v
+}
+
 // HTTPArtworkFetcher is the production ArtworkFetcher: a guarded HTTP GET for an
 // image URL the provider returned. It bounds the response size and verifies the
 // content-type is an image, so a redirect to an HTML error page or an oversized
@@ -41,20 +62,28 @@ var ErrArtworkNotFound = errors.New("enrich: artwork not found")
 //
 // The URL is a THIRD PARTY'S choice — it comes out of a provider's JSON, or out of
 // an admin's PUT /titles/{id}/artwork — and so is any redirect off it, which is why
-// every fetch here runs under safefetch's redirect policy: a hop onto 127.0.0.1, an
-// RFC1918 address or 169.254.169.254 would otherwise put the bytes of a LAN admin
-// panel or a cloud metadata endpoint into the artwork cache, and from there into an
-// admin's browser.
+// every fetch here runs under safefetch's redirect policy AND, on the default
+// client, a dial-time address check that covers the FIRST hop as well: a hop onto
+// 127.0.0.1, an RFC1918 address or 169.254.169.254 would otherwise put the bytes of
+// a LAN admin panel or a cloud metadata endpoint into the artwork cache, and from
+// there into an admin's browser. The one exemption is an address the operator
+// configured (Exempt), because a LAN image mirror is the product's own use case
+// (ADR-0001).
 //
 // HTTPClient stays injectable (the tests point it at httptest servers), but it is
-// NOT where the policy lives: Fetch applies safefetch.Guard to whatever client it
-// was handed. That is the difference between a control and a control-shaped
-// comment — app.go constructs this with a nil client today, and a future line
-// assigning a bare &http.Client{} must not be able to disarm it silently. Only
-// redirect TARGETS are checked, so a stub server on loopback is still fetchable,
-// which is what keeps that injection useful.
+// NOT where the redirect policy lives: Fetch applies safefetch.Guard to whatever
+// client it was handed. That is the difference between a control and a
+// control-shaped comment — a future line assigning a bare &http.Client{} must not
+// be able to disarm it silently. An injected client's own transport is NOT
+// dial-checked, so a stub server on loopback is still fetchable through one, which
+// is what keeps that injection useful; production injects none.
 type HTTPArtworkFetcher struct {
 	HTTPClient *http.Client
+	// Exempt is the set of host:port addresses the OPERATOR configured (a LAN image
+	// mirror), the only dials the first-hop check lets through to private space.
+	// Used when HTTPClient is nil; an injected client brings its own transport and
+	// is the test seam, as it always was.
+	Exempt *safefetch.OperatorAddrs
 	// MaxBytes caps a downloaded image; 0 uses defaultMaxArtworkBytes.
 	MaxBytes int64
 	// UserAgent identifies Obelo on the image download itself; empty uses
@@ -72,7 +101,15 @@ const defaultMaxArtworkBytes = 16 << 20 // 16 MiB — generous for a poster/back
 func (f HTTPArtworkFetcher) Fetch(ctx context.Context, url string) ([]byte, string, error) {
 	client := f.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		// The first hop is judged here too, at the dial: the URL is a third party's
+		// choice, and only an address in Exempt is the operator's. A URL the Admin
+		// typed (WithOperatorChosenURL) is the operator's own, so only its redirects
+		// are judged.
+		if operatorChosen(ctx) {
+			client = safefetch.Client(30 * time.Second)
+		} else {
+			client = safefetch.DialGuardedClient(30*time.Second, f.Exempt)
+		}
 	}
 	// Guard, not assume: this is applied per fetch, to the injected client as much
 	// as to the default one, and it copies rather than mutating the caller's.

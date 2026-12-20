@@ -3,6 +3,8 @@ package link
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -654,7 +656,10 @@ func (s *Service) RelayArtwork(ctx context.Context, kind, entityID, role string)
 		return "", ErrNotRelayed
 	}
 
-	base := "linked-" + l.ID + "-" + remoteID + "-" + role
+	if !relayArtworkRole(role) {
+		return "", ErrNotRelayed
+	}
+	base := relayArtworkBase(l.ID, remoteID, role)
 	if cached, ok := cachedArtwork(s.artworkDir, base, relayStamp(rs, kind, entityID)); ok {
 		return cached, nil
 	}
@@ -747,6 +752,42 @@ func relayStamp(rs RelayStore, kind, entityID string) time.Time {
 	return t
 }
 
+// relayArtworkRole reports whether role is one of the fixed artwork roles. The role
+// comes off the request URL and goes to the sharer's route, so it is checked before
+// it is used for anything.
+func relayArtworkRole(role string) bool {
+	switch role {
+	case "poster", "background", "logo", "cover":
+		return true
+	default:
+		return false
+	}
+}
+
+// relayArtworkBase is the cache file's base name for one (Link, sharer id, role).
+// The sharer's id is a stranger's string, so it never becomes part of a file name:
+// the name is a hash of the three, which is still deterministic (a re-fetch
+// overwrites in place) and always one plain element.
+func relayArtworkBase(linkID, remoteID, role string) string {
+	h := sha256.New()
+	for _, part := range []string{linkID, remoteID, role} {
+		// Length-prefixed, so ("ab","c") and ("a","bc") cannot collide.
+		fmt.Fprintf(h, "%d:%s;", len(part), part)
+	}
+	return "linked-" + hex.EncodeToString(h.Sum(nil))
+}
+
+// artworkCachePath joins a base name and extension under dir and refuses any result
+// that is not a direct child of it. The names are derived locally, so this is the
+// belt to relayArtworkBase's braces.
+func artworkCachePath(dir, base, ext string) (string, bool) {
+	name := base + ext
+	if base == "" || !filepath.IsLocal(name) || strings.ContainsAny(name, `/\`) {
+		return "", false
+	}
+	return filepath.Join(dir, name), true
+}
+
 // relayArtworkExtensions are the extensions a cached relayed image can wear. The
 // set is the artwork cache's own (ADR-0026 accepts JPEG/PNG/WebP), and the lookup
 // probes them rather than recording the extension anywhere: the name is derived
@@ -758,7 +799,10 @@ var relayArtworkExtensions = []string{".jpg", ".png", ".webp"}
 // least as new as the row it belongs to.
 func cachedArtwork(dir, base string, stamp time.Time) (string, bool) {
 	for _, ext := range relayArtworkExtensions {
-		path := filepath.Join(dir, base+ext)
+		path, ok := artworkCachePath(dir, base, ext)
+		if !ok {
+			return "", false
+		}
 		info, err := os.Stat(path)
 		if err != nil || info.Size() == 0 {
 			continue
@@ -785,11 +829,14 @@ func writeCachedArtwork(dir, base, contentType string, data []byte) (string, err
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, base+relayArtworkExtension(contentType))
+	path, ok := artworkCachePath(dir, base, relayArtworkExtension(contentType))
+	if !ok {
+		return "", fmt.Errorf("link: artwork cache name %q is not a plain file name", base)
+	}
 	// A re-fetch that changes the image type must not leave the old type behind for
 	// the lookup to find first.
 	for _, ext := range relayArtworkExtensions {
-		if other := filepath.Join(dir, base+ext); other != path {
+		if other, ok := artworkCachePath(dir, base, ext); ok && other != path {
 			_ = os.Remove(other)
 		}
 	}

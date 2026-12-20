@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -138,11 +140,18 @@ func handleTitleSubtitle(cat *catalog.Service, titleID, subID, format string) ht
 			return
 		}
 
+		var roots []string
+		if d.LibraryID != "" {
+			if lr, rerr := cat.LibraryRoots(d.LibraryID); rerr == nil {
+				roots = lr
+			}
+		}
+
 		var data []byte
 		if format == "vtt" {
-			data, err = subtitleVTT(r.Context(), d, subID)
+			data, err = subtitleVTTInRoots(r.Context(), d, roots, subID)
 		} else {
-			data, err = subtitleOriginal(r.Context(), d, subID, format)
+			data, err = subtitleOriginalInRoots(r.Context(), d, roots, subID, format)
 		}
 		switch {
 		case errors.Is(err, errSubtitleNotText), errors.Is(err, errSubtitleNotFound):
@@ -165,6 +174,104 @@ func handleTitleSubtitle(cat *catalog.Service, titleID, subID, format string) ht
 	}
 }
 
+// Library-content subtitle reads are bounded: the sidecar is a file anyone with a
+// download client can plant, so it is read (and converted) only when it is a regular
+// file under maxSidecarSubtitleBytes. A cached whole-file WebVTT is the conversion's
+// output, so it gets headroom over the sidecar it came from.
+const (
+	maxSidecarSubtitleBytes = 8 << 20
+	maxCachedSubtitleBytes  = 16 << 20
+)
+
+// readCappedRegular reads path only when it is a regular file (never a symlink,
+// FIFO, or device) of at most max bytes; anything else is errSubtitleNotFound.
+// Opening through os.OpenRoot(dir) + Lstat prevents symlink escapes and FIFO blocks.
+func readCappedRegular(path string, max int64) ([]byte, error) {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(base)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > max {
+		return nil, errSubtitleNotFound
+	}
+	f, err := root.Open(base)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, errSubtitleNotFound
+	}
+	return data, nil
+}
+
+// readCappedContained reads a sidecar subtitle through os.OpenRoot anchored on
+// one of the Title's Library roots, refusing any symlink that escapes the root
+// as well as non-regular files and files over max bytes.
+func readCappedContained(roots []string, path string, max int64) ([]byte, error) {
+	for _, rootDir := range roots {
+		if rootDir == "" {
+			continue
+		}
+		if data, ok, err := readCappedInRoot(rootDir, path, max); ok {
+			return data, err
+		}
+		if rroot, err := filepath.EvalSymlinks(rootDir); err == nil && rroot != rootDir {
+			if data, ok, err := readCappedInRoot(rroot, path, max); ok {
+				return data, err
+			}
+		}
+	}
+	return nil, errSubtitleNotFound
+}
+
+func readCappedInRoot(rootDir, absPath string, max int64) ([]byte, bool, error) {
+	rel, err := filepath.Rel(rootDir, absPath)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return nil, false, nil
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, true, errSubtitleNotFound
+	}
+	defer root.Close()
+	fi, err := root.Stat(rel)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > max {
+		return nil, true, errSubtitleNotFound
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, true, errSubtitleNotFound
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, true, err
+	}
+	if int64(len(data)) > max {
+		return nil, true, errSubtitleNotFound
+	}
+	return data, true, nil
+}
+
+func readSubtitleRow(sub store.Subtitle, roots []string) ([]byte, error) {
+	if sub.Source == "sidecar" && len(roots) > 0 {
+		return readCappedContained(roots, sub.Path, maxSidecarSubtitleBytes)
+	}
+	return readCappedRegular(sub.Path, maxSidecarSubtitleBytes)
+}
+
 // errSubtitleNotFound means no track with the given id belongs to the Title.
 // errSubtitleNotText means the track exists but isn't a deliverable text track
 // (an image track, or a text format ToWebVTT doesn't handle). Both surface as 404.
@@ -178,6 +285,10 @@ var (
 // Streams (a Stream id vs a subtitle-row id are distinct id spaces, so at most one
 // matches). ctx bounds any ffmpeg extraction.
 func subtitleVTT(ctx context.Context, d store.TitleDetail, subID string) ([]byte, error) {
+	return subtitleVTTInRoots(ctx, d, nil, subID)
+}
+
+func subtitleVTTInRoots(ctx context.Context, d store.TitleDetail, roots []string, subID string) ([]byte, error) {
 	// Sidecar/Fetched rows: a text file on disk, converted in-process.
 	for _, sub := range d.Subtitles {
 		if sub.ID != subID {
@@ -186,11 +297,11 @@ func subtitleVTT(ctx context.Context, d store.TitleDetail, subID string) ([]byte
 		if sub.Kind != "text" || !subtitle.IsTextConvertible(sub.Codec) {
 			return nil, errSubtitleNotText
 		}
-		data, err := os.ReadFile(sub.Path)
+		data, err := readSubtitleRow(sub, roots)
 		if err != nil {
 			return nil, err
 		}
-		return subtitle.ToWebVTT(data, sub.Codec)
+		return subtitle.ToWebVTTContext(ctx, data, sub.Codec)
 	}
 	// Embedded Streams: extracted from the container by ffmpeg.
 	for _, ed := range d.Editions {
@@ -220,6 +331,10 @@ func subtitleVTT(ctx context.Context, d store.TitleDetail, subID string) ([]byte
 // folds aliases: subrip→srt, ssa→ass), else errSubtitleNotText — asking .ass of an
 // srt track is "no such subtitle here", not a transcode.
 func subtitleOriginal(ctx context.Context, d store.TitleDetail, subID, format string) ([]byte, error) {
+	return subtitleOriginalInRoots(ctx, d, nil, subID, format)
+}
+
+func subtitleOriginalInRoots(ctx context.Context, d store.TitleDetail, roots []string, subID, format string) ([]byte, error) {
 	// Sidecar/Fetched rows: the original file is on disk — serve it raw.
 	for _, sub := range d.Subtitles {
 		if sub.ID != subID {
@@ -228,7 +343,7 @@ func subtitleOriginal(ctx context.Context, d store.TitleDetail, subID, format st
 		if sub.Kind != "text" || subtitle.TextFormat(sub.Codec) != format {
 			return nil, errSubtitleNotText
 		}
-		return os.ReadFile(sub.Path)
+		return readSubtitleRow(sub, roots)
 	}
 	// Embedded Streams: codec-copied out of the container by ffmpeg (no transcode,
 	// so ASS styling survives). mov_text folds to "" and never matches here — it

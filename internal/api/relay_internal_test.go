@@ -112,10 +112,10 @@ func TestRewriteRelayPlaylistMapsAbsoluteURIs(t *testing.T) {
 			t.Errorf("rewritten playlist is missing %q:\n%s", want, got)
 		}
 	}
-	// A URI that is not one of this API's paths is left exactly as it was: this is
-	// a rewrite, not a proxy for the whole internet.
-	if !strings.Contains(got, "https://elsewhere.example/000.ts") {
-		t.Errorf("a foreign URI was rewritten:\n%s", got)
+	// Foreign absolute or protocol-relative URIs are dropped rather than handed
+	// to home clients that attach the home bearer header.
+	if strings.Contains(got, "https://elsewhere.example/000.ts") {
+		t.Errorf("a foreign URI was passed through:\n%s", got)
 	}
 }
 

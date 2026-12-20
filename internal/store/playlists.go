@@ -347,7 +347,7 @@ func (db *DB) ReorderPlaylistItems(playlistID string, itemIDs []string, filter A
 	// The subset of those the caller may see — the same `hidden = 0` + access
 	// predicate ResolveVisibleTitles applies, so this set is exactly the one the
 	// detail view showed.
-	accessClause, accessArgs := filter.titleClauses("t.library_id", "t.content_rating")
+	accessClause, accessArgs := filter.titleClauses("t.library_id", "t.content_rating", "t.season_id")
 	visible, err := func() (map[string]bool, error) {
 		args := append([]any{playlistID}, accessArgs...)
 		rows, err := tx.Query(

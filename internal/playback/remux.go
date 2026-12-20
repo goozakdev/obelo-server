@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goozakdev/obelo-server/internal/transcode"
@@ -118,6 +119,12 @@ type hlsRuntime struct {
 	startMu sync.Mutex
 	started bool
 
+	// superseded is set when the session this runtime serves is replaced
+	// (ADR-0071 §5): its transcode slot is already freed, so a launch that had not
+	// happened yet must never happen (an encode the cap does not count). A job that
+	// is already running keeps serving through the grace.
+	superseded atomic.Bool
+
 	// launching is true from EnsureStarted's first launch attempt until it returns
 	// (HW probe and CPU fallback included). Startup status reads it under mu, never
 	// startMu, to avoid reporting `failed` while a fallback may still recover.
@@ -177,6 +184,9 @@ func (rt *hlsRuntime) EnsureStarted() error {
 	defer rt.startMu.Unlock()
 	if rt.started {
 		return nil
+	}
+	if rt.superseded.Load() {
+		return ErrSessionNotFound
 	}
 	// The directory is created under rt.mu, after the torn-down check, so a teardown
 	// that already ran (and removed the dir) is not undone by a late first request.
@@ -595,7 +605,14 @@ func (rt *hlsRuntime) playlistPath() string {
 	return filepath.Join(rt.scratchDir, name)
 }
 
+// segmentPath is where the artifact called name lives in the scratch dir, or "" when
+// name is not a single local path element. name can come off the URL, and '\' separates
+// elements on Windows (a release target), so both separators, ':', NUL and any
+// traversal are refused here rather than trusted to the api gate.
 func (rt *hlsRuntime) segmentPath(name string) string {
+	if name == "" || name == "." || strings.ContainsAny(name, "/\\:\x00") || !filepath.IsLocal(name) {
+		return ""
+	}
 	return filepath.Join(rt.scratchDir, name)
 }
 
@@ -691,6 +708,9 @@ func (rt *hlsRuntime) synthPlaylist() string {
 // seek is already cheap) and just waits.
 func (rt *hlsRuntime) segment(name string) ([]byte, error) {
 	path := rt.segmentPath(name)
+	if path == "" {
+		return nil, os.ErrNotExist
+	}
 
 	// The fMP4 EXT-X-MAP init segment is NOT an indexed media segment: it is
 	// written right at (re)launch, so it gets a plain existence wait — on EVERY
@@ -701,6 +721,12 @@ func (rt *hlsRuntime) segment(name string) ([]byte, error) {
 	// nothing-ever-plays Safari bug on a slow-to-open source).
 	if rt.initSegment != "" && name == rt.initSegment {
 		return waitReadFile(path, hlsSegmentTimeout)
+	}
+
+	// Nothing past here reads the disk for a name that is not one of this runtime's
+	// segments, whichever path serves it.
+	if _, ok := rt.segmentIndex(name); !ok {
+		return nil, os.ErrNotExist
 	}
 
 	// A video COPY with probed boundaries (TS segment-muxer or fMP4 hls-muxer) uses

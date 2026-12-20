@@ -97,17 +97,23 @@ func (s *Service) CheckReauthRefundable(ctx context.Context, userID, session str
 	if proof.LocalPassword == "" {
 		return refund, ErrReauthRequired
 	}
-	if err := s.refuseLogin(user.Username, clientIP); err != nil {
+	reserved, err := s.refuseLogin(user.Username, clientIP)
+	if err != nil {
 		return refund, err
 	}
 	verr := VerifyPasswordContext(ctx, user.PasswordHash, proof.LocalPassword)
 	if kdfAbandoned(verr) {
+		reserved.refund()
 		return refund, verr
 	}
+	if errors.Is(verr, ErrKDFBusy) {
+		reserved.refund()
+		return refund, &LoginThrottledError{RetryAfter: kdfBusyRetryAfter}
+	}
 	if verr != nil {
-		s.chargeLoginFailure(user.Username, clientIP)
 		return refund, ErrReauthRequired
 	}
+	reserved.refund()
 	return refund, nil
 }
 

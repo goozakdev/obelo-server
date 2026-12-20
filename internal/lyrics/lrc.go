@@ -20,12 +20,22 @@ var lrcTagRe = regexp.MustCompile(`(?i)^\[(ar|al|ti|au|by|length|offset|re|ve|to
 // (<mm:ss.xx>). The line keeps its own time; the word timings are dropped.
 var lrcWordTimeRe = regexp.MustCompile(`<\d+:\d{1,2}(?:[.:]\d{1,3})?>`)
 
+// Bounds on parsed LRC output so a small crafted file (e.g. hundreds of
+// leading [mm:ss] stamps on one long line) cannot multiply into a huge synced
+// lyrics body.
+const (
+	maxLRCLines         = 5000
+	maxLRCStampsPerLine = 8
+	maxLyricsTextBytes  = 1 << 20
+)
+
 // ParseLRC reads text that may be LRC. When at least one line carries a
 // timestamp the result is Synced: one Line per timestamp (a line stamped twice
 // appears twice), ordered by time, with the [offset:] header applied. Otherwise
 // it is Plain: the text with any LRC header tags removed. A line stamped past
 // maxLineMs is dropped, and an offset beyond it ignored. Text with no words at
-// all is not lyrics and reports false.
+// all — or that exceeds the line, stamp, or encoded-size bounds — is dropped
+// and reports false.
 func ParseLRC(text string) (Lyrics, bool) {
 	text = strings.TrimPrefix(text, "\ufeff")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -34,6 +44,7 @@ func ParseLRC(text string) (Lyrics, bool) {
 	var offsetMs int64
 	var lines []Line
 	var plain []string
+	var totalSyncedBytes int
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if m := lrcTagRe.FindStringSubmatch(line); m != nil {
@@ -50,7 +61,9 @@ func ParseLRC(text string) (Lyrics, bool) {
 			if m == nil {
 				break
 			}
-			stamps = append(stamps, lrcMs(m[1], m[2], m[3]))
+			if len(stamps) < maxLRCStampsPerLine {
+				stamps = append(stamps, lrcMs(m[1], m[2], m[3]))
+			}
 			line = strings.TrimSpace(line[len(m[0]):])
 		}
 		if len(stamps) == 0 {
@@ -59,6 +72,13 @@ func ParseLRC(text string) (Lyrics, bool) {
 		}
 		words := strings.TrimSpace(lrcWordTimeRe.ReplaceAllString(line, ""))
 		for _, ms := range stamps {
+			if len(lines) >= maxLRCLines {
+				return Lyrics{}, false
+			}
+			totalSyncedBytes += len(words) + 32 // account for JSON framing per line
+			if totalSyncedBytes > maxLyricsTextBytes {
+				return Lyrics{}, false
+			}
 			lines = append(lines, Line{StartMs: ms, Text: words})
 		}
 	}
@@ -80,7 +100,7 @@ func ParseLRC(text string) (Lyrics, bool) {
 		return Lyrics{Kind: Synced, Lines: lines}, true
 	}
 	body := strings.Trim(strings.Join(plain, "\n"), "\n")
-	if strings.TrimSpace(body) == "" {
+	if strings.TrimSpace(body) == "" || len(body) > maxLyricsTextBytes {
 		return Lyrics{}, false
 	}
 	return Lyrics{Kind: Plain, Text: body}, true

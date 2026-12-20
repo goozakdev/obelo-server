@@ -70,7 +70,7 @@ func (db *DB) Search(query string, limit int, filter AccessFilter) (SearchResult
 // ordered by sort_title for a stable result. Reuses scanTitle (the 13-column
 // Title projection) so the result rows carry the same fields the browse list does.
 func (db *DB) searchTitles(kind, pattern string, limit int, filter AccessFilter) ([]Title, error) {
-	clause, clauseArgs := filter.titleClauses("library_id", "content_rating")
+	clause, clauseArgs := filter.titleClauses("library_id", "content_rating", "season_id")
 	args := []any{kind, pattern}
 	args = append(args, clauseArgs...)
 	args = append(args, limit)

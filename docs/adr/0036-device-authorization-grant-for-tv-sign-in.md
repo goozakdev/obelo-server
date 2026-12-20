@@ -134,3 +134,34 @@ this design does not depend on it being fixed.)
   Minting at approve would park a raw, usable token in a table waiting to be collected, breaking
   ADR-0015's "only hashes are stored". Both sign-in paths share one `issueSession` so they cannot
   drift.
+
+## Amendment 2026-12-04: a code in the URL is never consent
+
+The decision "Approval is immediate — no confirmation step" is reversed for the web app, and the
+reasoning above is superseded where it says the URL signs the TV in.
+
+**What broke the assumption.** `POST /auth/device/code` takes no credential and returns a
+`verificationUriComplete` of `<origin>/link/<userCode>`, so anyone who can reach the server can
+mint a live link and the code in it. With approve-on-mount, getting a signed-in user's browser to
+open that link (a message, or a redirect from any page) signs the attacker's device in as that
+user, with a non-expiring session. The original reasoning priced the missing confirmation as a
+tap saved for a person who scanned a QR on purpose; it did not price a link nobody scanned.
+
+**What changes.**
+
+- `/link/<code>` only prefills the code input. Nothing is looked up or approved on arrival.
+- Submitting the code calls the new authenticated `POST /auth/device/preview` (`{userCode}` →
+  `{device:{name,platform}}`), which names the requesting device's declared name and platform and
+  changes nothing. It shares approve's per-User failure limit and its single `404
+  INVALID_USER_CODE` for unknown, expired and already-used, and never returns the `deviceCode`.
+- A confirm view shows that device and the account it will be signed in as; approval is the
+  explicit button there (`POST /auth/device/approve`, unchanged).
+- `POST /auth/device/approve` itself is unchanged, so native clients that already confirm in their
+  own UI keep working. There is still no deny operation and no `access_denied`: cancelling the
+  confirm view just leaves the code to expire.
+- The recourse for a mistake is still `DELETE /devices/{id}` (ADR-0015); the confirm step is
+  what makes it rare.
+
+The approve and preview limiters now charge an attempt atomically with the limit check and hand
+it back when the code turns out to be live, so a concurrent burst of wrong guesses is bounded by
+the limit rather than passing the check together.

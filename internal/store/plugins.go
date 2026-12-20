@@ -240,6 +240,15 @@ func (db *DB) InsertPlugin(p PluginInsert) error {
 	if _, err := tx.Exec(`DELETE FROM uninstalled_sign_in_providers WHERE plugin_id = ?`, p.ID); err != nil {
 		return fmt.Errorf("store: recording plugin %q: %w", p.ID, err)
 	}
+	// A fresh install under an id must never inherit stale Online-source grants
+	// left behind by a previous version or uninstalled package. Hand-placed
+	// plugins already loaded on disk get their row backfilled by ensureRow on
+	// first enable/disable, so their live grants are preserved.
+	if p.Source != "placed by hand" {
+		if _, err := tx.Exec(`DELETE FROM user_online_source_access WHERE source_id = ?`, p.ID); err != nil {
+			return fmt.Errorf("store: recording plugin %q: %w", p.ID, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: recording plugin %q: %w", p.ID, err)
 	}
@@ -436,6 +445,10 @@ func deletePluginRows(tx execer, id string) error {
 		`DELETE FROM subtitle_providers WHERE slug = ?`,
 		`DELETE FROM lyric_provider_order WHERE slug = ?`,
 		`DELETE FROM library_provider_override WHERE provider = ?`,
+		// An Online source's slug IS its Plugin's id and the grant table has no foreign
+		// key to plugins, so a grant left here would authorise whatever package is next
+		// installed under the id — a decision nobody made for it.
+		`DELETE FROM user_online_source_access WHERE source_id = ?`,
 		// The one UPDATE in the list: the Authoritative pointer is a COLUMN on a row
 		// that carries a Library's other policy keys, so deleting the row would take
 		// enrich_enabled and metadata_language with it. NULL is inherit (ADR-0027's

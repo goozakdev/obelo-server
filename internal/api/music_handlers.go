@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/catalog"
@@ -569,6 +570,8 @@ func handleAlbumArtwork(deps Deps, albumID string) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to get artwork", nil)
 			return
 		}
-		http.ServeFile(w, r, svc.ResolveArtworkPath(art.Path))
+		serveOpenedArtwork(w, r, func() (*os.File, os.FileInfo, error) {
+			return svc.OpenArtworkForEntity(store.EntityAlbum, albumID, art.Path)
+		})
 	}
 }

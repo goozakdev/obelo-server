@@ -595,6 +595,40 @@ func (db *DB) LibrariesCreditingPerson(personRef string) ([]string, error) {
 	return out, rows.Err()
 }
 
+// PersonVisible reports whether personRef is credited by at least one non-hidden
+// Title or Show that survives filter (both Library grants and Rating ceiling).
+func (db *DB) PersonVisible(personRef string, filter AccessFilter) (bool, error) {
+	if personRef == "" {
+		return false, nil
+	}
+	tClause, tArgs := filter.titleClauses("t.library_id", "t.content_rating", "t.season_id")
+	sClause, sArgs := filter.showClauses("s.library_id", "s.id")
+	args := make([]any, 0, 2+len(tArgs)+len(sArgs))
+	args = append(args, personRef)
+	args = append(args, tArgs...)
+	args = append(args, personRef)
+	args = append(args, sArgs...)
+	var one int
+	err := db.QueryRow(
+		`SELECT 1 FROM (
+		    SELECT 1 FROM title_credits tc
+		      JOIN titles t ON t.id = tc.title_id
+		     WHERE tc.person_ref = ? AND t.hidden = 0`+tClause+`
+		    UNION ALL
+		    SELECT 1 FROM entity_credits ec
+		      JOIN shows s ON s.id = ec.entity_id
+		     WHERE ec.entity_type = 'show' AND ec.person_ref = ? AND s.hidden = 0`+sClause+`
+		 ) LIMIT 1`, args...,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: checking person visibility: %w", err)
+	}
+	return true, nil
+}
+
 // EntityArtworkRolesForMany returns, for a page of entity ids of one type, the
 // set of roles each has fetched artwork for (keyed by id). Lets the Show grid
 // decide whether to advertise a poster URL without an N+1 existence check.

@@ -356,7 +356,11 @@ func handleEntityPickArtwork(enrichSvc *enrich.Service, cat *catalog.Service, br
 			writeError(w, http.StatusBadRequest, codeBadRequest, "a valid role and an image url are required", nil)
 			return
 		}
-		if err := enrichSvc.PickEntityArtwork(r.Context(), entityType, entityID, req.Role, strings.TrimSpace(req.URL)); err != nil {
+		if err := enrichSvc.PickEntityArtwork(r.Context(), entityType, entityID, req.Role, strings.TrimSpace(req.URL), req.Typed); err != nil {
+			if errors.Is(err, enrich.ErrArtworkRefused) {
+				writeError(w, http.StatusUnprocessableEntity, codeArtworkRefused, artworkRefusedMessage, nil)
+				return
+			}
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to set artwork", nil)
 			return
 		}

@@ -65,10 +65,9 @@ func newRedirectStartLimiter() *fixedWindowLimiter {
 func (s *Service) ChargeRedirectStart(clientIP string) error {
 	now := s.now()
 	key := sourceKey(clientIP)
-	if ok, retryAfter := s.redirectStarts.allow(key, now); !ok {
+	if r, retryAfter := s.redirectStarts.reserve(key, now); r == nil {
 		return &RedirectStartThrottledError{RetryAfter: retryAfter}
 	}
-	s.redirectStarts.charge(key, now)
 	return nil
 }
 

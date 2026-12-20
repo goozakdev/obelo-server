@@ -86,3 +86,9 @@ func RequiredExportNames(m pluginapi.Manifest) []string {
 
 // ProbeBudget is the longest the install-time probe lets a module's start-up run.
 func ProbeBudget(p *Plugin) time.Duration { return p.probeBudget() }
+
+// GuestMemoryLimitPages is guestMemoryLimitPages for the external test package.
+const GuestMemoryLimitPages = guestMemoryLimitPages
+
+// TrustChanges is trustChanges for the external test package.
+func TrustChanges(old, next pluginapi.Manifest) []string { return trustChanges(old, next) }

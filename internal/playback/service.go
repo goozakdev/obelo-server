@@ -194,6 +194,9 @@ type Service struct {
 	// offers Transcode rungs only when it is true. Set by SetCanTranscode; false in a
 	// bare Service.
 	canTranscode bool
+	// resolveScope answers what a User may see now, for Revalidate. Nil until
+	// SetScopeResolver.
+	resolveScope func(userID string) (access.Scope, error)
 }
 
 // Governance holds the ADR-0009 governance knobs the Service applies: the global
@@ -288,6 +291,66 @@ func (s *Service) writesWatchState(userID string) bool {
 // Sessions exposes the session Manager so the api layer can serve the stream and
 // the DELETE without a second lookup path.
 func (s *Service) Sessions() *Manager { return s.sessions }
+
+// SetScopeResolver installs how Revalidate learns what a User may see now (the
+// access Service's Resolve). Nil, as in a bare Service, makes Revalidate end
+// nothing.
+func (s *Service) SetScopeResolver(f func(userID string) (access.Scope, error)) {
+	s.resolveScope = f
+}
+
+// scopeAllowsTitle is the one visibility rule for a Title addressed directly: its
+// Library is granted and its effective Rating (an Episode's own label or its Show's,
+// whichever is stricter) is within the ceiling. Negotiate opens a session under it and
+// Revalidate keeps it open under it, so the two cannot drift.
+func scopeAllowsTitle(scope access.Scope, d store.TitleDetail) bool {
+	return scope.AllowsLibrary(d.LibraryID) && scope.AllowsTitleRating(d.ContentRating, d.ShowContentRating)
+}
+
+// Revalidate ends, at once, every live session userID holds on a Title they may no
+// longer see: a Library grant removed, a Rating ceiling lowered, a role moved, or
+// the User deleted — the rule Negotiate applied when the session opened, applied
+// again (the Title-session counterpart of onlinesource.Revalidate, ADR-0068 Q19).
+// Ending goes through Manager.End, so the observer fires: the session's stream
+// tokens are revoked and the Admin's feed hears sessionEnded. Their other
+// sessions, and every other User's, are untouched. It fails closed: a User or
+// Title that cannot be resolved loses the session. It returns how many it ended.
+func (s *Service) Revalidate(userID string) int {
+	if s.resolveScope == nil {
+		return 0
+	}
+	mine := s.sessions.sessionsOf(userID)
+	if len(mine) == 0 {
+		return 0
+	}
+	scope, scopeErr := s.resolveScope(userID)
+	ended := 0
+	for _, sess := range mine {
+		if scopeErr == nil {
+			detail, err := s.store.TitleByID(sess.TitleID)
+			if err == nil && scopeAllowsTitle(scope, detail) {
+				continue
+			}
+		}
+		if s.sessions.End(sess.ID) {
+			ended++
+		}
+	}
+	return ended
+}
+
+// EndUser ends every live session userID holds, whatever the Title: the cut for a
+// credential that was reset. Like Revalidate it goes through Manager.End, so stream
+// tokens are revoked and the Admin's feed hears sessionEnded. It returns how many it ended.
+func (s *Service) EndUser(userID string) int {
+	ended := 0
+	for _, sess := range s.sessions.sessionsOf(userID) {
+		if s.sessions.End(sess.ID) {
+			ended++
+		}
+	}
+	return ended
+}
 
 // TranscodeLoad returns the live transcode-governance snapshot (active count +
 // cap) for the admin /transcoding surface (ADR-0029), delegating to the Manager
@@ -447,7 +510,7 @@ func (s *Service) Negotiate(req Request) (Decision, Session, *Unsupported, *Serv
 	// A Title in a Library the caller may not access, or above their Rating
 	// ceiling, is hidden as 404 — no stream is negotiated and no session is
 	// created. No-op under an all-access scope.
-	if !req.Scope.AllowsLibrary(detail.LibraryID) || !req.Scope.AllowsRating(detail.ContentRating) {
+	if !scopeAllowsTitle(req.Scope, detail) {
 		return Decision{}, Session{}, nil, nil, ErrTitleNotFound
 	}
 

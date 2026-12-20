@@ -441,6 +441,11 @@ type TitleDetail struct {
 	// (CONTEXT.md): re-enrichment skips them. Empty on a Title with no manual
 	// edits. A client reads it to show which fields are pinned (and releasable).
 	LockedFields []string
+	// ShowContentRating is the parent Show's ENRICHED Content rating for an
+	// Episode ("" for anything else, or a Show with none). The access check reads
+	// it beside the Title's own ContentRating: an Episode's effective rating is the
+	// stricter of the two.
+	ShowContentRating string
 }
 
 // TitleTree is the complete result of resolving one on-disk movie folder: the
@@ -1160,7 +1165,73 @@ func (db *DB) TitleByID(id string) (TitleDetail, error) {
 	if d.LockedFields, err = db.LockedFieldsSorted(id); err != nil {
 		return TitleDetail{}, err
 	}
+	if d.ShowContentRating, err = db.showRatingOfTitle(id); err != nil {
+		return TitleDetail{}, err
+	}
 	return d, nil
+}
+
+// showRatingOfTitle returns the enriched Content rating of the Show an Episode
+// belongs to, or "" when the Title is not an Episode or its Show has none. A
+// failed read is an error, never "", so a caller applying a Rating ceiling fails
+// closed instead of treating the Episode as unrated.
+func (db *DB) showRatingOfTitle(titleID string) (string, error) {
+	var rating string
+	err := db.QueryRow(
+		`SELECT ee.content_rating
+		   FROM titles t
+		   JOIN seasons se ON se.id = t.season_id
+		   JOIN entity_enrichment ee ON ee.entity_type = 'show' AND ee.entity_id = se.show_id
+		  WHERE t.id = ?`, titleID).Scan(&rating)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: reading show rating of title: %w", err)
+	}
+	return rating, nil
+}
+
+// LibraryAndRatingOfTitle resolves a Title's Library, its own content_rating,
+// and (for an Episode) its parent Show's enriched content_rating in one lookup,
+// or ErrNotFound when the Title does not exist.
+func (db *DB) LibraryAndRatingOfTitle(titleID string) (libraryID, contentRating, showRating string, err error) {
+	var sr sql.NullString
+	err = db.QueryRow(
+		`SELECT t.library_id, t.content_rating, ee.content_rating
+		   FROM titles t
+		   LEFT JOIN seasons se ON se.id = t.season_id
+		   LEFT JOIN entity_enrichment ee ON ee.entity_type = 'show' AND ee.entity_id = se.show_id
+		  WHERE t.id = ?`, titleID,
+	).Scan(&libraryID, &contentRating, &sr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", "", fmt.Errorf("store: resolving library and rating of title: %w", err)
+	}
+	return libraryID, contentRating, sr.String, nil
+}
+
+// ShowRatingOfFile is showRatingOfTitle for the Title that owns a File — the
+// direct-file download's second access fact beside LibraryAndRatingOfFile.
+func (db *DB) ShowRatingOfFile(fileID string) (string, error) {
+	var rating string
+	err := db.QueryRow(
+		`SELECT ee.content_rating
+		   FROM files f
+		   JOIN editions e ON e.id = f.edition_id
+		   JOIN titles t ON t.id = e.title_id
+		   JOIN seasons se ON se.id = t.season_id
+		   JOIN entity_enrichment ee ON ee.entity_type = 'show' AND ee.entity_id = se.show_id
+		  WHERE f.id = ?`, fileID).Scan(&rating)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: reading show rating of file: %w", err)
+	}
+	return rating, nil
 }
 
 func (db *DB) extrasForTitle(titleID string) ([]Extra, error) {

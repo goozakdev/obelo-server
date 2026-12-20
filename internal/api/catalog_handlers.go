@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/goozakdev/obelo-server/internal/access"
 	"github.com/goozakdev/obelo-server/internal/audio"
+	"github.com/goozakdev/obelo-server/internal/auth"
 	"github.com/goozakdev/obelo-server/internal/catalog"
 	"github.com/goozakdev/obelo-server/internal/events"
 	"github.com/goozakdev/obelo-server/internal/playback"
@@ -348,6 +350,37 @@ type titleDetailJSON struct {
 	// Track is the Artist/Album/disc/track parent context, present only when this
 	// Title is a Track (kind "track"); nil/omitted otherwise.
 	Track *trackContextJSON `json:"track,omitempty"`
+}
+
+// withoutPaths blanks every on-disk path in a Title detail — File, extra and
+// artwork sources — for a caller who must not learn the sharer's disk layout (the
+// remote role). It copies the nested slices, so d's own backing arrays are
+// untouched.
+func (d titleDetailJSON) withoutPaths() titleDetailJSON {
+	editions := make([]editionJSON, len(d.Editions))
+	for i, e := range d.Editions {
+		files := make([]fileJSON, len(e.Files))
+		copy(files, e.Files)
+		for j := range files {
+			files[j].Path = ""
+		}
+		e.Files = files
+		editions[i] = e
+	}
+	d.Editions = editions
+	extras := make([]extraJSON, len(d.Extras))
+	copy(extras, d.Extras)
+	for i := range extras {
+		extras[i].Path = ""
+	}
+	d.Extras = extras
+	artwork := make([]artworkJSON, len(d.Artwork))
+	copy(artwork, d.Artwork)
+	for i := range artwork {
+		artwork[i].Path = ""
+	}
+	d.Artwork = artwork
+	return d
 }
 
 func toTitleDetail(d store.TitleDetail, ws store.WatchState) titleDetailJSON {
@@ -814,6 +847,16 @@ func handleScanStatus(status ScanStatusReader, exists LibraryExister, counts Lib
 			return
 		}
 		js := toScanStatus(st)
+		// Targeted-scan scope labels can name a Rating-hidden Title, so only Admins
+		// receive them on the status poll too.
+		if id, ok := identityFrom(r.Context()); !ok || id.User.Role != auth.RoleAdmin {
+			js.Scope = ""
+		}
+		// Never disclose the sharer's absolute library root paths in errorMessage to
+		// a linked Server (remote role).
+		if callerIsRemote(r) && js.ErrorMessage != "" {
+			js.ErrorMessage = "scan failed"
+		}
 		// Best-effort: a count failure (or a nil counter in a narrow test) leaves
 		// TitleCount at 0 rather than failing the whole status read.
 		if counts != nil {
@@ -1406,6 +1449,9 @@ func handleGetTitle(deps Deps) http.HandlerFunc {
 			return
 		}
 		out := toTitleDetail(d, ws)
+		if callerIsRemote(r) {
+			out = out.withoutPaths()
+		}
 		// For an Episode, attach its Show/Season/episode parent context (a Movie
 		// has none — ErrNotFound — so the field stays omitted).
 		if d.Kind == "episode" {
@@ -1449,11 +1495,22 @@ func handleTitleArtwork(deps Deps, scope access.Scope, titleID, role string) htt
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to get artwork", nil)
 			return
 		}
-		// ServeFile streams the image with correct content-type/caching and handles
-		// range requests. ResolveArtworkPath re-roots a cache-relative (fetched/
-		// uploaded) path onto the artwork dir; a local path passes through absolute.
-		http.ServeFile(w, r, svc.ResolveArtworkPath(art.Path))
+		serveOpenedArtwork(w, r, func() (*os.File, os.FileInfo, error) {
+			return svc.OpenArtworkForTitle(titleID, art.Path)
+		})
 	}
+}
+
+// serveOpenedArtwork streams an artwork file opened through catalog's os.OpenRoot
+// containment helper, turning missing or escaping files into a 404 envelope.
+func serveOpenedArtwork(w http.ResponseWriter, r *http.Request, open func() (*os.File, os.FileInfo, error)) {
+	f, fi, err := open()
+	if err != nil {
+		writeError(w, http.StatusNotFound, codeNotFound, "artwork not found", nil)
+		return
+	}
+	defer f.Close()
+	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
 }
 
 // handleLibrarySubtree dispatches every route under "/libraries/{id}...". It

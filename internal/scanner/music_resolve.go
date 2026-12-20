@@ -372,7 +372,7 @@ func discoverMusicRoot(root string) (audio []string, art map[string]string, unre
 				continue
 			}
 			if role := musicArtworkRole(name); role != "" {
-				if _, ok := art[dir]; !ok {
+				if _, ok := art[dir]; !ok && isContainedRegularFile([]string{root}, path) {
 					art[dir] = path
 				}
 			}

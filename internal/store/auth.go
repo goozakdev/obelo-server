@@ -117,10 +117,19 @@ func (db *DB) CountAdmins() (int, error) {
 	return n, nil
 }
 
-// SetUserPassword replaces a User's password hash (Admin password reset).
-// ErrNotFound if no such User.
+// SetUserPassword replaces a User's password hash (Admin password reset) and ends
+// every session the User holds, in one transaction: a reset is recovery, and a
+// session established under the old credential must not outlive it. Sessions are
+// those DeleteSessionsForUser revokes (bearer tokens, stream tokens, approved
+// device pairings); the Devices themselves stay. ErrNotFound if no such User, in
+// which case nothing is changed.
 func (db *DB) SetUserPassword(id, passwordHash string) error {
-	res, err := db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, id)
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: setting user password: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, id)
 	if err != nil {
 		return fmt.Errorf("store: setting user password: %w", err)
 	}
@@ -130,6 +139,12 @@ func (db *DB) SetUserPassword(id, passwordHash string) error {
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	if err := deleteSessionsForUser(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: setting user password: %w", err)
 	}
 	return nil
 }

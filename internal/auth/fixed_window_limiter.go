@@ -147,6 +147,72 @@ func (l *fixedWindowLimiter) charge(key string, now time.Time) {
 	w.count++
 }
 
+// reservation is one event reserved against a key by reserve. It exists so the
+// caller can hand the event back: refund undoes exactly the reservation, and does
+// nothing if the window it was made in has since run out.
+type reservation struct {
+	l      *fixedWindowLimiter
+	key    string
+	opened time.Time
+}
+
+// reserve checks key against its limit and, if it is under, charges one event —
+// both under one lock. When it is not under, the reservation is nil and
+// retryAfter is what is left of the window.
+//
+// This is the form for a caller that FAILS SLOWLY. allow followed by charge is two
+// critical sections, and everything admitted between them is admitted against a
+// count that does not yet include it: with a password derivation in the gap, a
+// burst of N requests all pass the check before the first is charged, and the
+// limit bounds only sequential attempts. Reserving up front makes the limit hold
+// for concurrent ones; the caller refunds when the outcome turns out not to be a
+// chargeable event (success, an abandoned request, a store error).
+func (l *fixedWindowLimiter) reserve(key string, now time.Time) (r *reservation, retryAfter time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.counts == nil {
+		l.counts = map[string]*keyWindow{}
+	}
+	w, tracked := l.counts[key]
+	if tracked && now.Sub(w.windowStart) >= l.window {
+		delete(l.counts, key)
+		tracked = false
+	}
+	if !tracked {
+		if ok, wait := l.room(now); !ok {
+			return nil, wait
+		}
+		l.sweep(now)
+		l.counts[key] = &keyWindow{count: 1, windowStart: now}
+		return &reservation{l: l, key: key, opened: now}, 0
+	}
+	if w.count >= l.limit {
+		return nil, l.window - now.Sub(w.windowStart)
+	}
+	w.count++
+	return &reservation{l: l, key: key, opened: w.windowStart}, 0
+}
+
+// refund gives the reserved event back. Safe on a nil reservation and safe to call
+// more than once only in the sense that it never drives a count below zero; a
+// caller refunds a reservation at most once.
+func (r *reservation) refund() {
+	if r == nil {
+		return
+	}
+	r.l.mu.Lock()
+	defer r.l.mu.Unlock()
+	w, ok := r.l.counts[r.key]
+	if !ok || !w.windowStart.Equal(r.opened) || w.count == 0 {
+		return
+	}
+	w.count--
+	if w.count == 0 {
+		delete(r.l.counts, r.key)
+	}
+}
+
 // sweep drops entries whose windows have expired. Callers of allow retire their
 // own keys, so this only matters for keys nobody ever asks about again — which is
 // precisely the login limiter's per-IP map under a flood from rotating source

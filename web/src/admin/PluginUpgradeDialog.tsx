@@ -59,11 +59,12 @@ export default function PluginUpgradeDialog({
   const hostsRemoved = p.hostsRemoved ?? [];
   const pointsAdded = (p.extensionPointsAdded ?? []).map((k) => providesLabel([k]));
   const pointsRemoved = (p.extensionPointsRemoved ?? []).map((k) => providesLabel([k]));
+  const trust = p.trustChanges ?? [];
   const dropped = p.settingsDropped ?? [];
   const deleted = p.settingsDeleted ?? [];
   const nothingElse =
     !hostsAdded.length && !hostsRemoved.length && !pointsAdded.length && !pointsRemoved.length &&
-    !p.socketGrantAdded && !dropped.length && !deleted.length;
+    !p.socketGrantAdded && !trust.length && !dropped.length && !deleted.length;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -117,6 +118,7 @@ export default function PluginUpgradeDialog({
               This version is granted a raw network socket it did not have before.
             </p>
           )}
+          <List testId="plugin-upgrade-trust" label="Is now trusted with more" items={trust} />
           <List
             testId="plugin-upgrade-settings-dropped"
             label="Saved settings that will be lost"

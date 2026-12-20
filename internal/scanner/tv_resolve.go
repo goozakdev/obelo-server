@@ -113,25 +113,27 @@ func (s *Service) resolveShowFolder(ctx context.Context, sc *scanCtx, lib store.
 
 	// Episodes living directly in the Show folder (loose layout), plus that folder's
 	// artwork.
+	roots := libraryRootPaths(lib)
 	sort.Slice(topFiles, func(i, j int) bool { return topFiles[i].Name() < topFiles[j].Name() })
 	for _, e := range topFiles {
+		full := filepath.Join(folder, e.Name())
 		if role := artworkRole(e.Name()); role != "" {
-			if _, seen := showArt[role]; !seen {
-				showArt[role] = filepath.Join(folder, e.Name())
+			if _, seen := showArt[role]; !seen && isContainedRegularFile(roots, full) {
+				showArt[role] = full
 				showArtOrder = append(showArtOrder, role)
 			}
 			continue
 		}
 		if season, ok := ParseSeasonPoster(e.Name()); ok {
-			if _, seen := seasonArt[season]; !seen {
-				seasonArt[season] = filepath.Join(folder, e.Name())
+			if _, seen := seasonArt[season]; !seen && isContainedRegularFile(roots, full) {
+				seasonArt[season] = full
 			}
 			continue
 		}
 		if !isMedia(e.Name()) {
 			continue
 		}
-		addInput(filepath.Join(folder, e.Name()))
+		addInput(full)
 	}
 
 	// Season subfolders.

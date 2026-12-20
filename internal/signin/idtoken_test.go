@@ -307,3 +307,48 @@ func TestAnAzpMustNameTheClientWhenPresent(t *testing.T) {
 		})
 	}
 }
+
+// A re-authentication must be a FRESH one: the token has to say when the person last
+// authenticated (auth_time) and that has to be inside the window. A sign-in's own
+// verification asks no such thing.
+func TestAReauthTokenMustCarryARecentAuthTime(t *testing.T) {
+	srv, key := ecIssuer(t)
+	now := time.Unix(1_900_000_000, 0)
+	window := 5 * time.Minute
+	at := func(d time.Duration) int64 { return now.Add(d).Unix() }
+
+	for _, tc := range []struct {
+		name     string
+		authTime any // nil omits the claim
+		ok       bool
+	}{
+		{"auth_time a minute ago", at(-time.Minute), true},
+		{"auth_time just inside the window", at(-window), true},
+		{"auth_time just inside the skew past the window", at(-window - 20*time.Second), true},
+		{"auth_time an hour ago", at(-time.Hour), false},
+		{"auth_time past the window and the skew", at(-window - time.Minute), false},
+		{"auth_time still to come", at(time.Hour), false},
+		{"no auth_time", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[string]any{
+				"iss": srv.URL, "aud": "client", "sub": "s-1", "nonce": "n-1", "exp": at(time.Hour),
+			}
+			if tc.authTime != nil {
+				claims["auth_time"] = tc.authTime
+			}
+			v := newIDTokenVerifier()
+			v.now = func() time.Time { return now }
+			token := signES256(t, key, claims)
+
+			_, err := v.verifyFresh(context.Background(), token, srv.URL+"/", "client", "n-1", window)
+			if (err == nil) != tc.ok {
+				t.Fatalf("verifyFresh = %v; want ok=%v", err, tc.ok)
+			}
+			// The same token still signs somebody IN: freshness is a re-auth rule only.
+			if _, err := v.verify(context.Background(), token, srv.URL+"/", "client", "n-1"); err != nil {
+				t.Fatalf("verify (plain sign-in) = %v; want ok", err)
+			}
+		})
+	}
+}

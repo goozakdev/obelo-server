@@ -46,7 +46,7 @@ type Favorite struct {
 // FavoriteTrack for a Track Title, FavoriteAlbum for an Album, ErrFavoriteKind for
 // any other visible Title.
 func (db *DB) FavoriteTarget(id string, filter AccessFilter) (FavoriteKind, error) {
-	tc, ta := filter.titleClauses("t.library_id", "t.content_rating")
+	tc, ta := filter.titleClauses("t.library_id", "t.content_rating", "t.season_id")
 	var kind string
 	err := db.QueryRow(
 		`SELECT t.kind FROM titles t

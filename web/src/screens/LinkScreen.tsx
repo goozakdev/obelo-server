@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
 import { apiClient } from "../api/client";
+import { useAuth } from "../auth/session";
 import { errorMessage } from "./errorMessage";
 
 // LinkScreen is the phone's half of the Device authorization grant (ADR-0036):
@@ -15,34 +16,59 @@ import { errorMessage } from "./errorMessage";
 // path segment survives the round trip. If that ever changes, this screen still
 // works — it just makes the user type what the QR already knew.
 //
-// Approval is immediate: arriving with a code in the URL signs the TV in with no
-// confirmation step. That is a deliberate product choice (fewest taps from
-// scan to watching) and it is why this screen names the Device it authorized in
-// the success state — with no confirm gate, that line is the only chance a user
-// gets to notice they approved something they did not mean to. The recourse is
-// Devices → revoke, which kills the token instantly (ADR-0015).
+// A code in the URL is a HINT, never consent: it only prefills the input. The
+// URL is something anyone can mint (POST /auth/device/code takes no credential)
+// and get a signed-in person's browser to open, so approving from it would let a
+// stranger's device be signed in as whoever clicks a link. Approval takes two
+// deliberate acts: submit the code, which PREVIEWS it (the server names the
+// requesting device's declared name and platform and approves nothing), then
+// confirm on a screen that shows that device and the account it will be signed
+// in as. The recourse for a mistake is still Devices -> revoke (ADR-0015); the
+// confirm step is what makes it rare. See ADR-0036's 2026-12-04 amendment.
 
 type Phase =
   | { kind: "entering" }
+  | { kind: "checking" }
+  | { kind: "confirming"; code: string; deviceName: string; platform: string }
   | { kind: "approving" }
   | { kind: "approved"; deviceName: string }
   | { kind: "failed"; message: string };
 
 export default function LinkScreen() {
   const { code: codeFromUrl } = useParams<{ code?: string }>();
-  const [typed, setTyped] = useState("");
+  const { session } = useAuth();
+  const [typed, setTyped] = useState(codeFromUrl ?? "");
   const [phase, setPhase] = useState<Phase>({ kind: "entering" });
 
-  // A scanned QR must approve exactly once. Without this guard React's dev-mode
-  // double-invoked effect would fire two approvals, and the second would hit an
-  // already-redeemed code and report a spurious failure over the real success.
-  // It remembers the CODE, so a different code arriving on the mounted screen
-  // (history, typed URL) is still approved.
-  const attempted = useRef<string | null>(null);
-
-  // Latest wins: a slow approval of an earlier code must not overwrite what the
+  // Latest wins: a slow response for an earlier code must not overwrite what the
   // screen shows for a later one.
   const latest = useRef(0);
+
+  // Prefill only. A different code arriving on the mounted screen (history, typed
+  // URL) replaces the input and drops any confirm view for the old one.
+  useEffect(() => {
+    latest.current++;
+    setTyped(codeFromUrl ?? "");
+    setPhase({ kind: "entering" });
+  }, [codeFromUrl]);
+
+  const preview = useCallback(async (code: string) => {
+    const mine = ++latest.current;
+    setPhase({ kind: "checking" });
+    try {
+      const res = await apiClient.previewDeviceCode(code);
+      if (mine !== latest.current) return;
+      setPhase({
+        kind: "confirming",
+        code,
+        deviceName: res.device.name,
+        platform: res.device.platform,
+      });
+    } catch (err) {
+      if (mine !== latest.current) return;
+      setPhase({ kind: "failed", message: errorMessage(err) });
+    }
+  }, []);
 
   const approve = useCallback(async (code: string) => {
     const mine = ++latest.current;
@@ -57,15 +83,54 @@ export default function LinkScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    if (!codeFromUrl || attempted.current === codeFromUrl) return;
-    attempted.current = codeFromUrl;
-    void approve(codeFromUrl);
-  }, [codeFromUrl, approve]);
-
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    void approve(typed);
+    void preview(typed);
+  }
+
+  if (phase.kind === "checking") {
+    return (
+      <Shell testId="link-checking">
+        <div className="auth-card">
+          <h1 className="auth-title">Checking the code&hellip;</h1>
+        </div>
+      </Shell>
+    );
+  }
+
+  if (phase.kind === "confirming") {
+    const confirmed = phase;
+    return (
+      <Shell testId="link-confirm">
+        <div className="auth-card">
+          <h1 className="auth-title">Sign in this device?</h1>
+          <p className="auth-subtitle" data-testid="link-confirm-device">
+            <strong>{confirmed.deviceName}</strong> ({confirmed.platform}) is
+            asking to be signed in as{" "}
+            <strong data-testid="link-confirm-account">
+              {session?.user.username}
+            </strong>
+            . Only continue if you started this on a screen in front of you.
+          </p>
+          <button
+            className="auth-submit"
+            data-testid="link-confirm-approve"
+            type="button"
+            onClick={() => void approve(confirmed.code)}
+          >
+            Sign in {confirmed.deviceName}
+          </button>
+          <button
+            className="auth-submit"
+            data-testid="link-confirm-cancel"
+            type="button"
+            onClick={() => setPhase({ kind: "entering" })}
+          >
+            Cancel
+          </button>
+        </div>
+      </Shell>
+    );
   }
 
   if (phase.kind === "approving") {
@@ -83,8 +148,6 @@ export default function LinkScreen() {
       <Shell testId="link-approved">
         <div className="auth-card">
           <h1 className="auth-title">You&rsquo;re all set</h1>
-        {/* Naming the Device is the whole point of this state — see the header
-            comment on why there is no confirmation step to name it earlier. */}
           <p className="auth-subtitle" data-testid="link-approved-device">
             <strong>{phase.deviceName}</strong> is now signed in. You can put
             your phone down and keep going on the TV.
@@ -129,7 +192,7 @@ export default function LinkScreen() {
         )}
 
         <button className="auth-submit" data-testid="link-submit" type="submit">
-          Sign in TV
+          Continue
         </button>
       </form>
     </Shell>

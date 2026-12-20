@@ -890,10 +890,13 @@ type artworkCandidatesJSON struct {
 
 // pickArtworkRequest is the body of PUT /titles|shows|artists|albums/{id}/artwork:
 // the role to set and the URL of the provider image the Admin picked (one the
-// list-candidates endpoint returned).
+// list-candidates endpoint returned). Typed is true only when the Admin typed the URL
+// by hand: that URL is the operator's own and is exempt from the first-hop address
+// check. Absent or false, the URL is guarded.
 type pickArtworkRequest struct {
-	Role string `json:"role"`
-	URL  string `json:"url"`
+	Role  string `json:"role"`
+	URL   string `json:"url"`
+	Typed bool   `json:"typed"`
 }
 
 // validArtworkRole reports whether role is a pickable artwork role. Leaves + video
@@ -954,6 +957,10 @@ func handleTitleArtworkCandidates(enrichSvc *enrich.Service, images *providerIma
 	}
 }
 
+// artworkRefusedMessage is the 422 text when a picked image's address is one the server
+// will not fetch on a provider's behalf.
+const artworkRefusedMessage = "that image's address is on a private or reserved network, which the server does not fetch for a provider's image; pick another image, or type its URL yourself"
+
 // handlePickTitleArtwork applies a picked provider image to a leaf Title's role and
 // Locks that role (PUT /titles/{id}/artwork, Admin-only). The server downloads +
 // caches the image, sets it as the role's image, and Locks the role so a re-enrich
@@ -979,10 +986,13 @@ func handlePickTitleArtwork(enrichSvc *enrich.Service, cat *catalog.Service, bro
 			writeError(w, http.StatusBadRequest, codeBadRequest, "a valid role and an image url are required", nil)
 			return
 		}
-		err := enrichSvc.PickTitleArtwork(r.Context(), titleID, req.Role, strings.TrimSpace(req.URL))
+		err := enrichSvc.PickTitleArtwork(r.Context(), titleID, req.Role, strings.TrimSpace(req.URL), req.Typed)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			writeError(w, http.StatusNotFound, codeNotFound, "title not found", nil)
+			return
+		case errors.Is(err, enrich.ErrArtworkRefused):
+			writeError(w, http.StatusUnprocessableEntity, codeArtworkRefused, artworkRefusedMessage, nil)
 			return
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to set artwork", nil)

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -255,13 +257,38 @@ var kdfConcurrency = min(max(runtime.GOMAXPROCS(0), kdfMinConcurrency), kdfMaxCo
 // is a send on a nil channel, i.e. a hang at startup with no output.
 var kdfSem = make(chan struct{}, kdfConcurrency)
 
+// kdfWaiters counts callers queued on kdfSem right now (not those holding a slot).
+var kdfWaiters atomic.Int64
+
+// kdfMaxWaiters bounds that queue. Each waiter is a goroutine and a request, not
+// 64 MiB, so the bound is not about memory; it is about latency. A queue without a
+// bound lets one source (or several) park thousands of requests ahead of the next
+// household member's login, which then waits out the whole line. Past the bound a
+// caller is told to come back instead of joining it.
+var kdfMaxWaiters = int64(16 * kdfConcurrency)
+
+// ErrKDFBusy is acquireKDF's answer when every slot is taken and the queue behind
+// them is full. Nothing was derived. Login turns it into a LoginThrottledError; the hashing paths (Setup, CreateUser, SetPassword)
+// hand it up and the API answers it as the same 429.
+var ErrKDFBusy = errors.New("auth: too many password checks in progress")
+
+// kdfBusyRetryAfter is what a caller refused with ErrKDFBusy is told to wait: one
+// derivation is on the order of a tenth of a second, so a second clears a queue.
+const kdfBusyRetryAfter = time.Second
+
+// KDFBusyRetryAfter is kdfBusyRetryAfter for a caller outside the package: the
+// Retry-After a handler gives when a hashing path answers ErrKDFBusy.
+const KDFBusyRetryAfter = kdfBusyRetryAfter
+
 // acquireKDF takes a derivation slot and returns the function that gives it back.
-// It blocks while every slot is busy.
+// It blocks while every slot is busy, up to kdfMaxWaiters callers deep; beyond
+// that it returns ErrKDFBusy at once.
 //
 // Waiting is fine — the login failure limiter (login_limit.go) bounds how much
-// work can pile up behind this — but it must be interruptible: a client that has
-// already hung up must not keep a place in line, or a flood of abandoned requests
-// starves the one caller still listening.
+// work one source can pile up behind this, kdfMaxWaiters bounds how much all of
+// them together can — but it must be interruptible: a client that has already
+// hung up must not keep a place in line, or a flood of abandoned requests starves
+// the one caller still listening.
 func acquireKDF(ctx context.Context) (release func(), err error) {
 	select {
 	case kdfSem <- struct{}{}:
@@ -272,6 +299,11 @@ func acquireKDF(ctx context.Context) (release func(), err error) {
 		return func() { <-kdfSem }, nil
 	default:
 	}
+	if kdfWaiters.Add(1) > kdfMaxWaiters {
+		kdfWaiters.Add(-1)
+		return nil, ErrKDFBusy
+	}
+	defer kdfWaiters.Add(-1)
 	select {
 	case kdfSem <- struct{}{}:
 		return func() { <-kdfSem }, nil

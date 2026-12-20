@@ -2,7 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"io"
+	"mime"
 	"net/http"
+	"strings"
 )
 
 // errorBody is the standard error envelope from docs/api-contract.md:
@@ -296,6 +299,11 @@ const (
 	//                           can press it again shortly.
 	codeEnrichUnavailable = "ENRICH_UNAVAILABLE"
 	codeEnrichBusy        = "ENRICH_BUSY"
+	// Picking artwork (PUT …/artwork), 422: the image URL names an address the server
+	// will not fetch for a provider's image (loopback, LAN, link-local, reserved), so
+	// nothing was downloaded. A URL the Admin TYPES is not judged this way; a provider's
+	// candidate the Admin selects is.
+	codeArtworkRefused = "ARTWORK_URL_REFUSED"
 	// Metadata-provider settings (Admin-scope /settings/metadata-providers,
 	// metadata-providers 02). All 422 — the request was well-formed JSON but names
 	// an unknown provider or an invalid configuration:
@@ -432,12 +440,35 @@ const (
 )
 
 // decodeJSON reads the request body as JSON into dst. It returns false (after
-// writing a BAD_REQUEST envelope) on malformed input, so handlers can early
-// return. The body size is bounded to guard against oversized payloads.
+// writing an error envelope) on non-JSON Content-Type, malformed input, or
+// trailing tokens after the first JSON value, so cross-site text/plain form
+// submissions cannot reach JSON endpoints. The body size is bounded to guard
+// against oversized payloads.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+			writeError(w, http.StatusBadRequest, codeBadRequest, "invalid JSON body", nil)
+			return false
+		}
+		writeError(w, http.StatusUnsupportedMediaType, codeUnsupportedMedia,
+			"Content-Type must be application/json", nil)
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		writeError(w, http.StatusUnsupportedMediaType, codeUnsupportedMedia,
+			"Content-Type must be application/json", nil)
+		return false
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, codeBadRequest, "invalid JSON body", nil)
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		writeError(w, http.StatusBadRequest, codeBadRequest, "invalid JSON body", nil)
 		return false
 	}

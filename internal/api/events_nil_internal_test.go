@@ -11,7 +11,7 @@ import (
 func TestHandleEventsNilBroker(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	handleEvents(nil)(rec, httptest.NewRequest(http.MethodGet, "/events", nil))
+	handleEvents(nil, nil, nil)(rec, httptest.NewRequest(http.MethodGet, "/events", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("nil-broker /events = %d, want 503", rec.Code)
 	}

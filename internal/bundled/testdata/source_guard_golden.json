@@ -1,42 +1,42 @@
 {
   "anidb": {
-    "version": "1.0.23",
-    "hash": "b79e479f83801254d90482502512478b24f4a692adc948f39be595b1e4d15616"
+    "version": "1.0.24",
+    "hash": "6de5aa4410ec59beea520ce76b534448f9efe91f066d618e6f25b75b47b2208f"
   },
   "fanarttv": {
-    "version": "1.0.23",
-    "hash": "6534af94f59621bd9d155fe88fbef6bcce7e609946e15eebe1b935137f946035"
+    "version": "1.0.24",
+    "hash": "e19ef0127b76471b3d5b4598c05a1d7b36c7b0efcaa880bcdf1decd7e402de68"
   },
   "lrclib": {
-    "version": "1.0.21",
-    "hash": "351fb5d605e90ba813dcbd2ef99e6213e7a81cdba6570aec2f5709491e35cb4f"
+    "version": "1.0.22",
+    "hash": "3a03ccf4423ee8757118d12e6f5a6a351515f1b8ccc9a6de3e373840484da824"
   },
   "musicbrainz": {
-    "version": "1.1.22",
-    "hash": "0b2668fd45052b0f73bdcbe8178bf3f4ebc40b3640470d84833f9e6902daab28"
+    "version": "1.1.23",
+    "hash": "5f31b98cda6922fc26d52588dd2183ef1cf30d3182e489500c93fdb68e531225"
   },
   "oidc": {
-    "version": "1.0.19",
-    "hash": "2456a8db18375970961a6b276912fb1c19d0639d3b2ae966b5a47f743a6ca489"
+    "version": "1.0.20",
+    "hash": "daa6d72616a1f87dcdfcb1c165b4cfbd39b0f89f543c4f2b13a7cab4ea0baa50"
   },
   "omdb": {
-    "version": "1.0.22",
-    "hash": "c27045798accc4d2cb3bec13dc12eae4484f25f9a8a0e0c69bca3df9d50136bf"
+    "version": "1.0.23",
+    "hash": "fcf56f90529c9401bcd8b77bfd7369debdbbbf5a9dc1ad5b9147b1ea4fbf39ac"
   },
   "opensubtitles": {
-    "version": "1.0.22",
-    "hash": "a4ec2077050ddbd3d1329482ae74e0c45f58cc64c4083c4aa4df74e56b2b4935"
+    "version": "1.0.23",
+    "hash": "cc9d15f7993c937c209f06b931283356335d47201b1b00add63c06d550a3ca82"
   },
   "theaudiodb": {
-    "version": "1.0.22",
-    "hash": "12ab956f7c18af82bd74c46c2ba69d0c7d95603d4183760a2bebe431b9f6a7f6"
+    "version": "1.0.23",
+    "hash": "780fb37f222ebb5526b85664b84ce46faf604aca23074665df792584e7708163"
   },
   "thetvdb": {
-    "version": "1.0.22",
-    "hash": "3ab3e288ccb82a8f5139f7f9e7f73e1e938afba841cb0067ad0d20a2bef9529c"
+    "version": "1.0.23",
+    "hash": "419f51cb472c6bca0bcbca7c1a26a2241a0da4e77fcf296b88cb5b0db66e8299"
   },
   "tmdb": {
-    "version": "1.0.22",
-    "hash": "beaeff188e245343f138256a77a03ad92c45bc3b1a95a4075fb147e4d76c7589"
+    "version": "1.0.23",
+    "hash": "4e681b99df9c893fb8cbd6fa17c5b25814383c6a38b69fc988639d9d7d425b28"
   }
 }

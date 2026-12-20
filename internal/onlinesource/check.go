@@ -43,6 +43,7 @@ func (s *Service) ExemptMediaAddrs(addrs ...string) {
 	for _, a := range addrs {
 		s.exemptAddrs[a] = true
 	}
+	s.dialExempt.AddAddrs(addrs...)
 }
 
 // checkMediaURL returns nil when raw may be handed to ffmpeg or the relay, and an

@@ -2812,6 +2812,8 @@ export interface PluginUpgradeStaged {
     extensionPointsAdded: string[];
     extensionPointsRemoved: string[];
     socketGrantAdded: boolean;
+    /** Widened trust, one line each: a capability added, idToken removed, a raised limit. */
+    trustChanges: string[];
     settingsDropped: { key: string; reason: string }[];
     settingsDeleted: string[];
   };
