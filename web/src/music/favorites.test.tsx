@@ -280,12 +280,58 @@ describe("rail favorite rows", () => {
     listFavorites.mockResolvedValue([favArt("album", "al1", "OK Computer"), fav("track", "t2", "Paranoid Android")]);
     renderPage();
     const links = await screen.findAllByTestId("favorite-link");
-    const art = within(links[0]).getByTestId("favorite-art");
+    // Tracks render first, then Albums.
+    expect(within(links[0]).getByTestId("favorite-sub")).toHaveTextContent("Track · Radiohead");
+    expect(within(links[0]).getByTestId("favorite-art").tagName).toBe("SPAN"); // placeholder
+    const art = within(links[1]).getByTestId("favorite-art");
     expect(art).toHaveAttribute("src", expect.stringContaining("/albums/al1/artwork?v=v9"));
-    expect(within(links[0]).getByTestId("favorite-sub")).toHaveTextContent("Album · Radiohead");
-    expect(within(links[1]).getByTestId("favorite-sub")).toHaveTextContent("Track · Radiohead");
-    expect(within(links[1]).getByTestId("favorite-art").tagName).toBe("SPAN"); // placeholder
+    expect(within(links[1]).getByTestId("favorite-sub")).toHaveTextContent("Album · Radiohead");
     expect(document.querySelector(".music-playlist-count")).toBeNull();
+  });
+
+  it("groups tracks first then albums, each in added order, under separate labels", async () => {
+    listFavorites.mockResolvedValue([
+      fav("album", "al2", "Kid A"),
+      fav("track", "t2", "Paranoid Android"),
+      fav("album", "al1", "OK Computer"),
+      fav("track", "t1", "Airbag"),
+    ]);
+    renderPage();
+    const list = await screen.findByTestId("favorites-list");
+    const sections = list.querySelectorAll("section");
+    expect(sections).toHaveLength(2);
+    expect(sections[0]).toHaveAttribute("data-testid", "favorites-group-tracks");
+    expect(sections[1]).toHaveAttribute("data-testid", "favorites-group-albums");
+
+    expect(within(sections[0]).getByTestId("favorites-label-tracks")).toHaveTextContent("Tracks");
+    expect(within(sections[1]).getByTestId("favorites-label-albums")).toHaveTextContent("Albums");
+
+    const trackLinks = within(sections[0]).getAllByTestId("favorite-link");
+    expect(trackLinks.map((l) => l.textContent)).toEqual([
+      expect.stringContaining("Paranoid Android"),
+      expect.stringContaining("Airbag"),
+    ]);
+    const albumLinks = within(sections[1]).getAllByTestId("favorite-link");
+    expect(albumLinks.map((l) => l.textContent)).toEqual([
+      expect.stringContaining("Kid A"),
+      expect.stringContaining("OK Computer"),
+    ]);
+  });
+
+  it("shows only the Tracks section when there are no favorite albums", async () => {
+    listFavorites.mockResolvedValue([fav("track", "t1", "Airbag")]);
+    renderPage();
+    expect(await screen.findByTestId("favorites-label-tracks")).toHaveTextContent("Tracks");
+    expect(screen.queryByTestId("favorites-group-albums")).toBeNull();
+    expect(screen.queryByTestId("favorites-label-albums")).toBeNull();
+  });
+
+  it("shows only the Albums section when there are no favorite tracks", async () => {
+    listFavorites.mockResolvedValue([fav("album", "al1", "OK Computer")]);
+    renderPage();
+    expect(await screen.findByTestId("favorites-label-albums")).toHaveTextContent("Albums");
+    expect(screen.queryByTestId("favorites-group-tracks")).toBeNull();
+    expect(screen.queryByTestId("favorites-label-tracks")).toBeNull();
   });
 
   it("the row heart unfavorites, removes the row and refreshes", async () => {
@@ -293,8 +339,9 @@ describe("rail favorite rows", () => {
     renderPage();
     await screen.findAllByTestId("favorite-link");
     listFavorites.mockResolvedValue([fav("track", "t2", "Paranoid Android")]);
-    fireEvent.click(screen.getAllByTestId("favorite-remove")[0]);
+    fireEvent.click(within(screen.getByTestId("favorites-group-albums")).getByTestId("favorite-remove"));
     await waitFor(() => expect(screen.getAllByTestId("favorite-link")).toHaveLength(1));
+    expect(screen.queryByTestId("favorites-group-albums")).toBeNull();
     expect(removeFavorite).toHaveBeenCalledWith("al1");
     await waitFor(() => expect(listFavorites).toHaveBeenCalledTimes(2));
   });
@@ -357,7 +404,7 @@ describe("favorite clicks", () => {
     listFavorites.mockResolvedValue(three);
     renderPage();
     const links = await screen.findAllByTestId("favorite-link");
-    fireEvent.click(links[2]);
+    fireEvent.click(links[1]); // t2 (tracks come first: t1, t2, t3, then al1)
     expect(screen.getByTestId("where")).toHaveTextContent("/music/favorites");
     const tracks = [three[2], three[3]].map(favoriteToTrack);
     expectQueued(entriesFromTitles(tracks.map((t) => trackToSummary(t))));
@@ -369,7 +416,7 @@ describe("favorite clicks", () => {
   it("queues favorite tracks with their album context", async () => {
     listFavorites.mockResolvedValue(three);
     renderPage();
-    fireEvent.click((await screen.findAllByTestId("favorite-link"))[2]);
+    fireEvent.click((await screen.findAllByTestId("favorite-link"))[1]); // t2
     const got = playNow.mock.calls[0][0] as ReturnType<typeof entriesFromTitles>;
     expect(got.map((e) => e.title.track?.albumId)).toEqual(["al1", "al1"]);
     expect(got[0].title.track).toMatchObject({ artistId: "ar1", artistName: "Radiohead", albumTitle: "OK Computer" });
@@ -388,8 +435,8 @@ describe("favorite clicks", () => {
     listFavorites.mockResolvedValue(three);
     renderPage();
     const links = await screen.findAllByTestId("favorite-link");
-    expect(links[1]).toHaveAttribute("href", "/music/albums/al1");
-    fireEvent.click(links[1]);
+    expect(links[3]).toHaveAttribute("href", "/music/albums/al1");
+    fireEvent.click(links[3]);
     expect(screen.getByTestId("where")).toHaveTextContent("/music/albums/al1");
     expect(playNow).not.toHaveBeenCalled();
   });
@@ -399,7 +446,7 @@ describe("favorite clicks", () => {
     removeFavorite.mockReturnValue(new Promise(() => {})); // never settles
     renderPage();
     await screen.findAllByTestId("favorite-link");
-    fireEvent.click(screen.getAllByTestId("favorite-remove")[2]); // t2
+    fireEvent.click(screen.getAllByTestId("favorite-remove")[1]); // t2
     fireEvent.click(screen.getAllByTestId("favorite-link")[0]); // t1
     expectQueued(entriesFromTitles([three[0], three[3]].map((f) => trackToSummary(favoriteToTrack(f)))));
   });
