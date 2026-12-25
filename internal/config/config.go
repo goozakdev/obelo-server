@@ -19,19 +19,20 @@ import (
 	"time"
 )
 
-// HWAccel is the hardware-acceleration knob's vocabulary (ADR-0009): off (CPU),
-// auto (detect the best backend), or an explicit backend. The string values are
-// the operator-facing names parsed from OBELO_HARDWARE_ACCEL and match the
-// transcode tier's Accel values 1:1 (the app wires one to the other), so a backend
-// added there needs only a constant here. HWAccelOff is the zero-ish default.
+// HWAccel is the hardware-acceleration knob's vocabulary (ADR-0009): auto
+// (detect the best backend, the default), off (CPU), or an explicit backend.
+// The string values are the operator-facing names parsed from
+// OBELO_HARDWARE_ACCEL and match the transcode tier's Accel values 1:1 (the app
+// wires one to the other), so a backend added there needs only a constant here.
 type HWAccel string
 
 const (
-	// HWAccelOff is the default — the always-available CPU libx264 path.
+	// HWAccelOff disables hardware acceleration and uses the always-available
+	// CPU libx264 path.
 	HWAccelOff HWAccel = "off"
-	// HWAccelAuto asks the server to detect and use the best available backend,
-	// probing the platform candidates in priority order and falling back to CPU
-	// when none validate.
+	// HWAccelAuto is the default: it asks the server to detect and use the best
+	// available backend, probing the platform candidates in priority order and
+	// falling back to CPU when none validate.
 	HWAccelAuto HWAccel = "auto"
 	// HWAccelNVENC forces NVIDIA NVENC (Linux).
 	HWAccelNVENC HWAccel = "nvenc"
@@ -45,13 +46,14 @@ const (
 
 // parseHWAccel maps a OBELO_HARDWARE_ACCEL value to a HWAccel, reporting
 // whether it was recognized. The explicit names parse to themselves; ""
-// (unset) → off. An unrecognized value is not recognized (false), so the
-// caller keeps the safe default (garbage stays off).
+// (unset/whitespace) → auto. An unrecognized value is not recognized (false),
+// so the caller keeps the default (auto, which safely falls back to CPU when
+// no hardware encoder validates).
 func parseHWAccel(v string) (HWAccel, bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "off":
+	case "off":
 		return HWAccelOff, true
-	case "auto":
+	case "", "auto":
 		return HWAccelAuto, true
 	case "nvenc":
 		return HWAccelNVENC, true
@@ -62,7 +64,7 @@ func parseHWAccel(v string) (HWAccel, bool) {
 	case "videotoolbox":
 		return HWAccelVideoToolbox, true
 	default:
-		return HWAccelOff, false
+		return HWAccelAuto, false
 	}
 }
 
@@ -310,10 +312,11 @@ type Config struct {
 	MaxConcurrentTranscodes int
 
 	// HardwareAccel selects hardware-accelerated encoding for the transcode tier
-	// (ADR-0009). It is an enum: HWAccelOff (the default — CPU libx264), HWAccelAuto
-	// (detect the best available backend), or an explicit backend (HWAccelNVENC /
-	// HWAccelVAAPI / HWAccelQSV / HWAccelVideoToolbox). All four backends are wired
-	// to real encoder args; the CPU path is the always-available fallback.
+	// (ADR-0009). It is an enum: HWAccelAuto (the default — detect the best
+	// available backend and fall back to CPU libx264), HWAccelOff (force CPU
+	// libx264), or an explicit backend (HWAccelNVENC / HWAccelVAAPI / HWAccelQSV /
+	// HWAccelVideoToolbox). All four backends are wired to real encoder args; the
+	// CPU path is the always-available fallback.
 	//
 	// This knob is only a PREFERENCE: at startup the transcode Detector resolves it
 	// to a concrete, validated backend once (encoder compiled into ffmpeg AND a tiny
@@ -609,7 +612,7 @@ func Defaults() Config {
 		LinkSyncInterval:        DefaultLinkSyncInterval,
 		SessionIdleTimeout:      DefaultSessionIdleTimeout,
 		MaxConcurrentTranscodes: DefaultMaxConcurrentTranscodes,
-		HardwareAccel:           HWAccelOff,
+		HardwareAccel:           HWAccelAuto,
 		MetadataLanguage:        DefaultMetadataLanguage,
 		// Every provider's public endpoints, from the one table (providers.go).
 		Providers:                defaultProviders(),
@@ -757,8 +760,8 @@ func (c Config) SubtitleCacheDir() string {
 //	OBELO_MAX_CONCURRENT_TRANSCODES -> MaxConcurrentTranscodes (an integer;
 //	                               "0" or negative disables the cap / unlimited)
 //	OBELO_HARDWARE_ACCEL -> HardwareAccel (an enum: off|auto|nvenc|vaapi|
-//	                               qsv|videotoolbox; off/false/0 → off, the legacy
-//	                               true/1 → auto; default off → CPU libx264 path)
+//	                               qsv|videotoolbox; default auto → detect best
+//	                               validated backend, falling back to CPU libx264)
 //	OBELO_TMDB_API_KEY, OBELO_TMDB_BASE_URL, OBELO_TMDB_IMAGE_BASE_URL,
 //	OBELO_MUSICBRAINZ_ENABLED, OBELO_MUSICBRAINZ_BASE_URL, OBELO_COVERART_BASE_URL,
 //	OBELO_FANART_TV_API_KEY, OBELO_FANART_TV_BASE_URL, OBELO_THEAUDIODB_API_KEY,
@@ -899,9 +902,9 @@ func FromEnv() Config {
 		}
 	}
 	if v := os.Getenv("OBELO_HARDWARE_ACCEL"); v != "" {
-		// Off by default; a recognized backend name or "auto" selects it. An
-		// unrecognized value leaves the default off (the safe CPU path),
-		// mirroring the other knobs' lenient "garbage stays safe" policy.
+		// Auto by default; a recognized backend name or "off" overrides it. An
+		// unrecognized value keeps the default (auto, which safely falls back
+		// to CPU libx264), mirroring the other knobs' lenient policy.
 		if a, ok := parseHWAccel(v); ok {
 			c.HardwareAccel = a
 		}

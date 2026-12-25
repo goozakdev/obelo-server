@@ -89,12 +89,15 @@ func TestTranscodeCapFromEnv(t *testing.T) {
 	}
 }
 
-// TestHardwareAccelFromEnv: the widened HW-accel knob (ADR-0009) defaults OFF,
-// parses each explicit backend name, and leaves garbage off (the safe CPU
-// path).
+// TestHardwareAccelFromEnv: the widened HW-accel knob (ADR-0009) defaults to
+// auto, parses each explicit backend name (including off), and keeps the
+// default on unrecognized values.
 func TestHardwareAccelFromEnv(t *testing.T) {
-	if d := config.Defaults().HardwareAccel; d != config.HWAccelOff {
-		t.Errorf("HardwareAccel default = %q, want %q (CPU path by default)", d, config.HWAccelOff)
+	if d := config.Defaults().HardwareAccel; d != config.HWAccelAuto {
+		t.Errorf("HardwareAccel default = %q, want %q", d, config.HWAccelAuto)
+	}
+	if got := config.FromEnv().HardwareAccel; got != config.HWAccelAuto {
+		t.Errorf("unset HardwareAccel = %q, want %q", got, config.HWAccelAuto)
 	}
 
 	// Explicit backend names parse to themselves.
@@ -102,6 +105,8 @@ func TestHardwareAccelFromEnv(t *testing.T) {
 		env  string
 		want config.HWAccel
 	}{
+		{"", config.HWAccelAuto},
+		{"   ", config.HWAccelAuto},
 		{"off", config.HWAccelOff},
 		{"auto", config.HWAccelAuto},
 		{"nvenc", config.HWAccelNVENC},
@@ -110,16 +115,17 @@ func TestHardwareAccelFromEnv(t *testing.T) {
 		{"videotoolbox", config.HWAccelVideoToolbox},
 		{"VideoToolbox", config.HWAccelVideoToolbox}, // case-insensitive
 		// Unrecognized values (including bare booleans) are not a supported
-		// spelling and fall back to the safe default: off.
-		{"false", config.HWAccelOff},
-		{"0", config.HWAccelOff},
-		{"no", config.HWAccelOff},
-		{"true", config.HWAccelOff},
-		{"1", config.HWAccelOff},
-		{"on", config.HWAccelOff},
-		{"yes", config.HWAccelOff},
+		// spelling and keep the default: auto.
+		{"false", config.HWAccelAuto},
+		{"0", config.HWAccelAuto},
+		{"no", config.HWAccelAuto},
+		{"true", config.HWAccelAuto},
+		{"1", config.HWAccelAuto},
+		{"on", config.HWAccelAuto},
+		{"yes", config.HWAccelAuto},
 		// Surrounding whitespace is trimmed before matching.
 		{"  videotoolbox  ", config.HWAccelVideoToolbox},
+		{" off ", config.HWAccelOff},
 		{" auto ", config.HWAccelAuto},
 	} {
 		t.Setenv("OBELO_HARDWARE_ACCEL", tc.env)
@@ -128,10 +134,10 @@ func TestHardwareAccelFromEnv(t *testing.T) {
 		}
 	}
 
-	// Garbage leaves the default off.
+	// Garbage keeps the default (auto).
 	t.Setenv("OBELO_HARDWARE_ACCEL", "not-a-backend")
-	if got := config.FromEnv().HardwareAccel; got != config.HWAccelOff {
-		t.Errorf("garbage HardwareAccel = %q, want %q (stays off)", got, config.HWAccelOff)
+	if got := config.FromEnv().HardwareAccel; got != config.HWAccelAuto {
+		t.Errorf("garbage HardwareAccel = %q, want %q (keeps default)", got, config.HWAccelAuto)
 	}
 }
 

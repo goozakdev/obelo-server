@@ -387,7 +387,9 @@ The image ships the userspace for all three Linux backends ADR-0009 names —
 NVENC, VAAPI, and QSV. Installing it is only half the job: the container also
 has to be able to reach the card, and that differs per vendor.
 
-Whatever you pass, `OBELO_HARDWARE_ACCEL` is only a *preference*. At startup the
+Whatever you pass, `OBELO_HARDWARE_ACCEL` is only a *preference* (and defaults
+to `auto`, which probes NVENC → VAAPI → QSV and falls back to CPU when none
+validate). At startup the
 server validates it against the host in two steps (the encoder must be compiled
 into ffmpeg **and** a one-frame test-encode must succeed) and then logs the
 outcome. Read that line first when a GPU seems idle:
@@ -431,8 +433,9 @@ docker run --rm -p 8080:8080 \
   obelo
 ```
 
-Swap `vaapi` for `qsv` on Intel if you want Quick Sync specifically; `auto`
-probes NVENC → VAAPI → QSV and takes the first that validates.
+Swap `vaapi` for `qsv` on Intel if you want Quick Sync specifically, omit
+`OBELO_HARDWARE_ACCEL` to use the default `auto` probe (NVENC → VAAPI → QSV),
+or set `OBELO_HARDWARE_ACCEL=off` to force CPU.
 
 A backend that validates when run as root but not as the normal user is the
 group-permission problem above, not a driver problem — check `--group-add`
@@ -445,9 +448,9 @@ yourself in a derived image if you need it.
 ## GPU telemetry (NVENC)
 
 The admin **Transcoding** tab shows best-effort GPU telemetry (utilization, VRAM,
-encoder sessions, driver version) when `OBELO_HARDWARE_ACCEL=nvenc` resolves to
-an active NVENC backend. It shells out to `nvidia-smi`, which the container
-toolkit injects along with the driver.
+encoder sessions, driver version) when NVENC is the active backend (via the
+default `auto` probe or explicit `OBELO_HARDWARE_ACCEL=nvenc`). It shells out to
+`nvidia-smi`, which the container toolkit injects along with the driver.
 
 Without `--gpus all` (or on any non-NVENC backend), the GPU block reads
 "unavailable" — that is expected, not a defect. The rest of the Transcoding tab

@@ -631,8 +631,9 @@ func New(cfg config.Config, opts ...Option) (*App, error) {
 	}
 	ffmpegAvailability := resolveFFmpegAvailability(availabilityProbe)
 	// Governance (ADR-0009): the global concurrent-transcode cap and the HW-accel
-	// knob (off by default → the CPU libx264 path). Direct play and remux stay
-	// unmetered; only the transcode tier is bounded by the cap.
+	// knob (auto by default, falling back to CPU libx264 when none validate).
+	// Direct play and remux stay unmetered; only the transcode tier is bounded by
+	// the cap.
 	// Resolve the hardware-accel backend ONCE at setup (ADR-0009). The full
 	// Resolution — active/requested/reason/degraded — is retained (not just its
 	// Accel) so the admin /transcoding surface (ADR-0029) can project the "did my

@@ -134,10 +134,10 @@ func WithTranscodeCap(n int) Option {
 	return func(b *builder) { b.cfg.MaxConcurrentTranscodes = n }
 }
 
-// WithHardwareAccel sets the hardware-acceleration knob (ADR-0009; off by default
-// → the CPU libx264 path) to a specific backend. VideoToolbox drives a real GPU
-// encoder (the gated macOS e2e test uses this); the other named backends and auto
-// still resolve to CPU in the args builder for now.
+// WithHardwareAccel sets the hardware-acceleration knob (ADR-0009). Production
+// defaults to auto, whereas the test harness defaults to off (CPU libx264) so
+// tests stay deterministic and avoid spawning per-boot ffmpeg encoder probes;
+// tests exercising a real hardware backend opt in here.
 func WithHardwareAccel(a config.HWAccel) Option {
 	return func(b *builder) { b.cfg.HardwareAccel = a }
 }
@@ -515,12 +515,13 @@ func New(t *testing.T, opts ...Option) *Server {
 
 	b := &builder{cfg: config.Defaults()}
 	b.cfg.DataDir = t.TempDir()
-	b.cfg.ListenAddr = ""             // unused: httptest owns the listener
-	b.cfg.ScanInterval = 0            // scheduled scan off by default; opt in with WithScanInterval
-	b.cfg.SessionIdleTimeout = 0      // session reaper off by default; opt in with WithSessionIdleTimeout
-	b.cfg.AutoEnrichAfterScan = false // auto-after-scan enrich off by default; opt in with WithAutoEnrich
-	b.cfg.EnrichInterval = 0          // scheduled enrich off by default; opt in with WithEnrichInterval
-	b.cfg.LinkSyncInterval = 0        // linked-library refresh off by default; opt in with WithLinkSyncInterval
+	b.cfg.ListenAddr = ""                   // unused: httptest owns the listener
+	b.cfg.ScanInterval = 0                  // scheduled scan off by default; opt in with WithScanInterval
+	b.cfg.SessionIdleTimeout = 0            // session reaper off by default; opt in with WithSessionIdleTimeout
+	b.cfg.AutoEnrichAfterScan = false       // auto-after-scan enrich off by default; opt in with WithAutoEnrich
+	b.cfg.EnrichInterval = 0                // scheduled enrich off by default; opt in with WithEnrichInterval
+	b.cfg.LinkSyncInterval = 0              // linked-library refresh off by default; opt in with WithLinkSyncInterval
+	b.cfg.HardwareAccel = config.HWAccelOff // HW-accel probing off by default in tests; opt in with WithHardwareAccel / WithBackendResolution
 	// First-run Enrichment consent (ADR-0032) is GRANTED by default so a harness
 	// represents an operator who has already opted in — existing enrichment tests
 	// enrich as before. A consent-gate test overrides this with WithEnrichmentConsent.

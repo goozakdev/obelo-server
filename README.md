@@ -142,11 +142,11 @@ from inside the container.
 
 **NVIDIA (NVENC)** — needs the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-on the host:
+on the host (`OBELO_HARDWARE_ACCEL` defaults to `auto`, so NVENC is picked up
+automatically once the GPU is passed through):
 
 ```sh
 docker run --rm --gpus all -p 8080:8080 \
-  -e OBELO_HARDWARE_ACCEL=nvenc \
   -v "$PWD/data:/data" \
   -v /path/to/your/media:/media:ro \
   obelo
@@ -164,14 +164,15 @@ the host's `render` group so the unprivileged container user can open it:
 docker run --rm -p 8080:8080 \
   --device /dev/dri:/dev/dri \
   --group-add "$(getent group render | cut -d: -f3)" \
-  -e OBELO_HARDWARE_ACCEL=vaapi \
   -v "$PWD/data:/data" \
   -v /path/to/your/media:/media:ro \
   obelo
 ```
 
-Use `OBELO_HARDWARE_ACCEL=auto` to let the server pick the best backend the host
-actually validates. Whichever you choose, the boot log states what happened —
+`OBELO_HARDWARE_ACCEL` defaults to `auto`, letting the server pick the best
+backend the host actually validates (and fall back to CPU when none do). Set it
+to a specific backend (`nvenc`, `vaapi`, `qsv`, `videotoolbox`) to pin one, or
+to `off` to force CPU. Whichever you choose, the boot log states what happened —
 including a loud warning if an explicitly requested backend fell back to CPU.
 
 More detail lives in [`docker/README.md`](./docker/README.md).
@@ -248,7 +249,7 @@ All configuration is via `OBELO_*` environment variables. Common ones:
 | `OBELO_DATA_DIR`                  | `./data`  | Writable data directory (DB + caches).                         |
 | `OBELO_SCAN_INTERVAL`             | `1h`      | Scheduled incremental scan cadence (`0` disables).             |
 | `OBELO_LINK_SYNC_INTERVAL`        | `1h`      | How often a linked server's libraries are pulled again (`0` turns background refresh off). |
-| `OBELO_HARDWARE_ACCEL`            | `off`     | `off` / `auto` / `nvenc` / `vaapi` / `qsv` / `videotoolbox`.   |
+| `OBELO_HARDWARE_ACCEL`            | `auto`    | `auto` / `off` / `nvenc` / `vaapi` / `qsv` / `videotoolbox`.   |
 | `OBELO_MAX_CONCURRENT_TRANSCODES` | `3`       | Cap on simultaneous transcodes (`0` = unlimited).              |
 | `OBELO_TMDB_API_KEY`              | —         | Enables Movie/TV enrichment via TMDB.                          |
 | `OBELO_MUSICBRAINZ_ENABLED`       | `false`   | Turns on Music enrichment (needs no key).                      |

@@ -1,5 +1,12 @@
 # Transcode governance: capped concurrency, reject-don't-queue, HW accel off by default
 
+> **Amended 2026-12-24 — default changed from `off` to `auto`.** Once all four hardware backends
+> were wired and startup-validated (encoder present + one-frame test-encode), `OBELO_HARDWARE_ACCEL`
+> now defaults to `auto`: the server probes the host's platform candidates once at startup and
+> silently falls back to CPU libx264 when none validate, so operators rarely need to configure it.
+> Set `OBELO_HARDWARE_ACCEL=off` to force CPU. All other decisions below (capped concurrency,
+> reject-don't-queue, setup-time validation, end-to-end device-domain pipeline) stand unchanged.
+
 The server enforces a configurable global cap on concurrent transcodes. Direct play and direct stream (remux) are cheap and unmetered — only full transcodes count.
 
 When a new playback needs a transcode and the cap is full, the server rejects it with a structured "server busy" response so the client can choose to retry at a lower quality. Interactive playback is never queued — no one waits in a spinner to press play.
