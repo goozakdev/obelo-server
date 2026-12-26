@@ -80,3 +80,10 @@ envelope.json
 
 # Generated build values (internal/buildvalues): exist only during a go build.
 zz_buildvalues_gen.go
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

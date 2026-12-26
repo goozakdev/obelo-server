@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "obelo_server",
+  "project_id": "c016408f-2c47-4a00-a7a2-1876b47a1f31"
+}
