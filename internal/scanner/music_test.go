@@ -86,6 +86,72 @@ func TestMusicAlbumArtistGrouping(t *testing.T) {
 	}
 }
 
+// TestMusicAlbumArtistTagVariants verifies that compilations tagged with
+// real-world album-artist key variants ("album artist" from foobar2000/Mp3tag,
+// "albumartist", "album-artist") group identically to canonical "album_artist"
+// instead of falling back to per-track artist and fragmenting Artists.
+func TestMusicAlbumArtistTagVariants(t *testing.T) {
+	canonical, ok := MusicIdentityFromTags(map[string]string{
+		"artist":       "Artist A",
+		"album_artist": "Various Artists",
+		"album":        "Summer Hits",
+		"title":        "Song One",
+		"track":        "1",
+	}, "/music/Various Artists/Summer Hits/01 Song One.flac")
+	if !ok {
+		t.Fatal("expected canonical compilation track to resolve")
+	}
+
+	for _, key := range []string{"album artist", "albumartist", "album-artist"} {
+		t.Run(key, func(t *testing.T) {
+			track1, ok1 := MusicIdentityFromTags(map[string]string{
+				"artist": "Artist A",
+				key:      "Various Artists",
+				"album":  "Summer Hits",
+				"title":  "Song One",
+				"track":  "1",
+			}, "/music/Various Artists/Summer Hits/01 Song One.flac")
+			track2, ok2 := MusicIdentityFromTags(map[string]string{
+				"artist": "Artist B",
+				key:      "Various Artists",
+				"album":  "Summer Hits",
+				"title":  "Song Two",
+				"track":  "2",
+			}, "/music/Various Artists/Summer Hits/02 Song Two.flac")
+			if !ok1 || !ok2 {
+				t.Fatal("expected both compilation tracks to resolve")
+			}
+			if track1.AlbumArtist != "Various Artists" || track2.AlbumArtist != "Various Artists" {
+				t.Errorf("albumArtist = %q/%q, want Various Artists", track1.AlbumArtist, track2.AlbumArtist)
+			}
+			if track1.ArtistKey != track2.ArtistKey {
+				t.Errorf("compilation tracks fragmented: ArtistKey %q vs %q", track1.ArtistKey, track2.ArtistKey)
+			}
+			if track1.ArtistKey != canonical.ArtistKey {
+				t.Errorf("ArtistKey = %q, want canonical %q", track1.ArtistKey, canonical.ArtistKey)
+			}
+			if track1.AlbumKey != track2.AlbumKey || track1.AlbumKey != canonical.AlbumKey {
+				t.Errorf("AlbumKey = %q/%q, want canonical %q", track1.AlbumKey, track2.AlbumKey, canonical.AlbumKey)
+			}
+			if track1.Artist != "Artist A" || track2.Artist != "Artist B" {
+				t.Errorf("track artists = %q/%q, want Artist A/Artist B", track1.Artist, track2.Artist)
+			}
+		})
+	}
+
+	// Canonical album_artist takes precedence when a variant key is also present.
+	both, ok := MusicIdentityFromTags(map[string]string{
+		"artist":       "Track Artist",
+		"album_artist": "Canonical Artist",
+		"album artist": "Spaced Artist",
+		"album":        "Record",
+		"title":        "Cut",
+	}, "/music/a.flac")
+	if !ok || both.AlbumArtist != "Canonical Artist" {
+		t.Errorf("canonical precedence: got %q (ok=%v), want Canonical Artist", both.AlbumArtist, ok)
+	}
+}
+
 // TestMusicAlbumVariedTrackYears: a "Greatest Hits" compilation often tags each
 // track with its ORIGINAL release year (the track's "date"), so the album's
 // tracks carry several different years. They must still resolve to ONE Album —

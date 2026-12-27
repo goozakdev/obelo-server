@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -35,12 +36,39 @@ type MediaInfo struct {
 	Chapters []markers.Chapter
 }
 
-// Tag returns a metadata tag by (lower-cased) key, "" when absent.
+// Tag returns a metadata tag by (lower-cased, canonicalized) key, "" when absent.
 func (m MediaInfo) Tag(key string) string {
 	if m.Tags == nil {
 		return ""
 	}
-	return m.Tags[strings.ToLower(key)]
+	lk := strings.ToLower(strings.TrimSpace(key))
+	if v, ok := m.Tags[lk]; ok {
+		return v
+	}
+	return m.Tags[canonicalTagKey(lk)]
+}
+
+// albumArtistTagKeys lists the canonical album-artist tag key first followed by
+// common real-world spellings ffprobe can pass through unrewritten (foobar2000 /
+// Mp3tag "ALBUM ARTIST", Vorbis "ALBUMARTIST" on older FFmpeg builds, and
+// hyphenated "ALBUM-ARTIST").
+var albumArtistTagKeys = []string{
+	"album_artist",
+	"album artist",
+	"albumartist",
+	"album-artist",
+}
+
+// canonicalTagKey maps known variant tag spellings onto their canonical key
+// while leaving unrelated space-separated keys (such as ID3v2/MP4 MusicBrainz
+// tags) untouched.
+func canonicalTagKey(lowerKey string) string {
+	switch lowerKey {
+	case "album artist", "albumartist", "album-artist":
+		return "album_artist"
+	default:
+		return lowerKey
+	}
 }
 
 // StreamInfo is one elementary stream's attributes.
@@ -261,21 +289,56 @@ func parseFFprobe(data []byte) (MediaInfo, error) {
 	return info, nil
 }
 
-// collectTags merges the metadata tags ffprobe surfaces, keyed lower-case. The
-// container-level format.tags are authoritative (FLAC/MP3/MP4 atoms land there);
-// stream-level tags (Vorbis comments in OGG/Opus land on the audio stream) fill
-// any key not already set by format. Returns nil when there are no tags so a
-// tagless file carries no map (the music mapper then falls back to the path).
+// collectTags merges the metadata tags ffprobe surfaces, keyed lower-case with
+// known album-artist spellings ("album artist", "albumartist", "album-artist")
+// folded onto "album_artist". The container-level format.tags are authoritative
+// (FLAC/MP3/MP4 atoms land there); stream-level tags (Vorbis comments in
+// OGG/Opus land on the audio stream) fill any key not already set by format.
+// Within a single tag map, exact canonical keys take deterministic precedence
+// over alias spellings. Returns nil when there are no tags so a tagless file
+// carries no map (the music mapper then falls back to the path).
 func collectTags(raw ffprobeOutput) map[string]string {
 	out := map[string]string{}
 	add := func(tags map[string]string) {
-		for k, v := range tags {
+		if len(tags) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(tags))
+		for k := range tags {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			li := strings.ToLower(strings.TrimSpace(keys[i]))
+			lj := strings.ToLower(strings.TrimSpace(keys[j]))
+			if li != lj {
+				return li < lj
+			}
+			return keys[i] < keys[j]
+		})
+
+		type aliased struct {
+			canonical string
+			val       string
+		}
+		var aliases []aliased
+		for _, k := range keys {
+			v := tags[k]
 			lk := strings.ToLower(strings.TrimSpace(k))
-			if lk == "" || v == "" {
+			if lk == "" || strings.TrimSpace(v) == "" {
 				continue
 			}
-			if _, seen := out[lk]; !seen {
-				out[lk] = v
+			ck := canonicalTagKey(lk)
+			if ck != lk {
+				aliases = append(aliases, aliased{canonical: ck, val: v})
+				continue
+			}
+			if _, seen := out[ck]; !seen {
+				out[ck] = v
+			}
+		}
+		for _, a := range aliases {
+			if _, seen := out[a.canonical]; !seen {
+				out[a.canonical] = a.val
 			}
 		}
 	}

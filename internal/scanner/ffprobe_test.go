@@ -79,3 +79,89 @@ func TestParseFFprobe(t *testing.T) {
 		t.Errorf("video stream should be default")
 	}
 }
+
+// TestParseFFprobeCanonicalizesAlbumArtist verifies that collectTags folds
+// common real-world album-artist tag spellings (foobar2000/Mp3tag "ALBUM ARTIST",
+// Vorbis "ALBUMARTIST", hyphenated "ALBUM-ARTIST") to the canonical
+// "album_artist" key, across both container format.tags and audio stream.tags,
+// with deterministic precedence and without disturbing unrelated spaced keys.
+func TestParseFFprobeCanonicalizesAlbumArtist(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want string
+	}{
+		{
+			name: "format ALBUM ARTIST (space)",
+			json: `{"format":{"format_name":"flac","tags":{"ARTIST":"Artist A","ALBUM ARTIST":"Various Artists"}}}`,
+			want: "Various Artists",
+		},
+		{
+			name: "format ALBUMARTIST (no separator)",
+			json: `{"format":{"format_name":"flac","tags":{"ARTIST":"Artist A","ALBUMARTIST":"Various Artists"}}}`,
+			want: "Various Artists",
+		},
+		{
+			name: "format ALBUM-ARTIST (hyphen)",
+			json: `{"format":{"format_name":"mp3","tags":{"ARTIST":"Artist A","ALBUM-ARTIST":"Various Artists"}}}`,
+			want: "Various Artists",
+		},
+		{
+			name: "audio stream ALBUM ARTIST (OGG/Opus Vorbis comment)",
+			json: `{"streams":[{"index":0,"codec_type":"audio","codec_name":"opus","tags":{"ARTIST":"Artist A","ALBUM ARTIST":"Stream Album Artist"}}],"format":{"format_name":"ogg"}}`,
+			want: "Stream Album Artist",
+		},
+		{
+			name: "format ALBUM ARTIST wins over stream album_artist",
+			json: `{"streams":[{"index":0,"codec_type":"audio","codec_name":"flac","tags":{"album_artist":"Stream Loser"}}],"format":{"format_name":"flac","tags":{"ALBUM ARTIST":"Format Winner"}}}`,
+			want: "Format Winner",
+		},
+		{
+			name: "whitespace-only canonical album_artist does not shadow ALBUM ARTIST",
+			json: `{"format":{"format_name":"flac","tags":{"album_artist":"   ","ALBUM ARTIST":"Real Artist"}}}`,
+			want: "Real Artist",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := parseFFprobe([]byte(tc.json))
+			if err != nil {
+				t.Fatalf("parseFFprobe: %v", err)
+			}
+			if got := info.Tag("album_artist"); got != tc.want {
+				t.Errorf("Tag(album_artist) = %q, want %q (tags: %v)", got, tc.want, info.Tags)
+			}
+		})
+	}
+
+	// Canonical "album_artist" must deterministically beat alias spellings in
+	// the same tag map regardless of Go map iteration order.
+	both := []byte(`{"format":{"format_name":"flac","tags":{"album_artist":"Canonical","ALBUM ARTIST":"Spaced","ALBUMARTIST":"Joined"}}}`)
+	for i := range 20 {
+		info, err := parseFFprobe(both)
+		if err != nil {
+			t.Fatalf("parseFFprobe: %v", err)
+		}
+		if got := info.Tag("album_artist"); got != "Canonical" {
+			t.Fatalf("iter %d: Tag(album_artist) = %q, want Canonical", i, got)
+		}
+	}
+
+	// Unrelated space-separated keys (e.g. ID3v2/MP4 MusicBrainz tags) must
+	// keep their spaces so downstream exact-key readers still find them.
+	mb := []byte(`{"format":{"format_name":"mp3","tags":{"ALBUM ARTIST":"Ben Folds","MusicBrainz Album Type":"single","MusicBrainz Release Group Id":"1c45b7fd-f0fd-3a0d-87b0-8f1e4f5445b9"}}}`)
+	info, err := parseFFprobe(mb)
+	if err != nil {
+		t.Fatalf("parseFFprobe: %v", err)
+	}
+	if got := info.Tag("album_artist"); got != "Ben Folds" {
+		t.Errorf("Tag(album_artist) = %q, want Ben Folds", got)
+	}
+	if got := info.Tags["musicbrainz album type"]; got != "single" {
+		t.Errorf("musicbrainz album type = %q, want single", got)
+	}
+	if got := info.Tags["musicbrainz release group id"]; got != "1c45b7fd-f0fd-3a0d-87b0-8f1e4f5445b9" {
+		t.Errorf("musicbrainz release group id = %q, want uuid", got)
+	}
+}

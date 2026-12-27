@@ -158,7 +158,7 @@ func MusicIdentityFromTags(tags map[string]string, path string) (MusicIdentity, 
 	}
 
 	artist := get("artist")
-	albumArtist := get("album_artist")
+	albumArtist := albumArtistTag(tags)
 	album := get("album")
 	title := get("title")
 	disc := parseLeadingInt(get("disc"))
@@ -261,6 +261,21 @@ func MusicIdentityFromTags(tags map[string]string, path string) (MusicIdentity, 
 	}
 	id.TrackKey = id.AlbumKey + "|d" + pad2(disc) + "t" + pad2(track) + ":" + normalizeTitle(title)
 	return id, true
+}
+
+// albumArtistTag returns the file's album artist from tags, checking canonical
+// "album_artist" first and then known variant spellings for callers that pass
+// raw lower-cased tag maps without going through collectTags.
+func albumArtistTag(tags map[string]string) string {
+	if tags == nil {
+		return ""
+	}
+	for _, k := range albumArtistTagKeys {
+		if v := strings.TrimSpace(tags[k]); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // releaseGroupID returns the file's MusicBrainz release-group id, lower-cased,
