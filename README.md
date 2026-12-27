@@ -208,21 +208,23 @@ By default the server listens on `:8080` and stores state in `./data`.
 
 ## First run: create the first admin
 
-Everything in Obelo is authenticated, so the very first admin is
-bootstrapped with a **one-time claim token** printed to the server's logs on
-first start (when the database has no users yet). The token is not needed when
-you set up from loopback, a private LAN or a tailnet address, unless
-`OBELO_SETUP_REQUIRE_CLAIM` is set; it is required from public addresses
+Everything in Obelo is authenticated. On first start (when the database has no
+users yet), open the web app from the same network as your Obelo instance
+(loopback, private LAN, or tailnet) and create your admin account directly in
+the setup wizard — no claim token is needed. Once the first admin exists, setup
+permanently closes.
+
+If you are setting up from **outside the local network** (a public address) — or
+if you set `OBELO_SETUP_REQUIRE_CLAIM=true` — the setup wizard will additionally
+ask for the **one-time claim token** printed to the server's logs on first start
 ([ADR-0072](docs/adr/0072-first-admin-setup-is-open-to-the-local-network.md)):
 
 ```
 obelo: no users yet — first-Admin claim token: <token>
-obelo: complete setup via POST /api/v1/setup with this claimToken
+obelo: complete setup in the browser from the local network; the claim token is needed only from outside it
 ```
 
-Open the web app, and the setup wizard will ask for that token to create your
-admin account. Once the first admin exists, setup permanently closes. With
-Docker, read the token from `docker logs <container>`.
+With Docker, read the token from `docker logs <container>`.
 
 After logging in: create your libraries (point them at your mounted media
 folders), pick a media kind for each, trigger a scan, and — if you want artwork
