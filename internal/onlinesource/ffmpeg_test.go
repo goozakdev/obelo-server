@@ -427,3 +427,42 @@ func TestTheEncodedFilesAreServedOnlyByTheirOwnNames(t *testing.T) {
 		t.Errorf("a relayed session = %v, want ErrNoSession", err)
 	}
 }
+
+// TestOnlineHardwareEncodeNeverUpscalesVariant verifies the full Online play path
+// on hardware backends: a 1080p variant under a 2160p cap clamps MaxHeight to 1080
+// and emits the hardware scale filter with a min(1080,ih) guard (never scaling to 2160).
+func TestOnlineHardwareEncodeNeverUpscalesVariant(t *testing.T) {
+	for _, tc := range []struct {
+		accel  transcode.Accel
+		wantVF string
+	}{
+		{transcode.AccelVideoToolbox, "scale_vt=-2:'min(1080,ih)'"},
+		{transcode.AccelVAAPI, "format=nv12,hwupload,scale_vaapi=-2:'min(1080,ih)'"},
+		{transcode.AccelQSV, "format=nv12,hwupload,scale_qsv=-2:'min(1080,ih)'"},
+		{transcode.AccelNVENC, "scale_cuda=-2:'min(1080,ih)':format=nv12"},
+	} {
+		t.Run(string(tc.accel), func(t *testing.T) {
+			rig := newFFmpegRig(t, splitV())
+			rig.svc.SetTranscoder(Transcoder{Runner: rig.runner, ScratchRoot: rig.scratch, Accel: tc.accel, Reserve: rig.slots.reserve})
+			sess, unsup, err := rig.play(t, playback.Constraints{MaxResolution: "2160p"})
+			if err != nil || unsup != nil || !sess.Transcoded {
+				t.Fatalf("Play = %+v, %v, %v; want a transcoded session", sess, unsup, err)
+			}
+			defer rig.svc.End(sess.ID)
+			args := rig.runner.argv()[0]
+			var vf string
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "-vf" {
+					vf = args[i+1]
+					break
+				}
+			}
+			if vf != tc.wantVF {
+				t.Errorf("%s -vf = %q, want %q (args: %v)", tc.accel, vf, tc.wantVF, args)
+			}
+			if strings.Contains(vf, "2160") {
+				t.Errorf("%s -vf upscales to 2160: %q", tc.accel, vf)
+			}
+		})
+	}
+}

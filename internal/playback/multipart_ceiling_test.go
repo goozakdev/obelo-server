@@ -191,8 +191,8 @@ func TestMultiPartEncodeDoesNotUpscalePartOneOnHardware(t *testing.T) {
 				t.Errorf("%s args scale to %s: %s", accel, h, args)
 			}
 		}
-		if !strings.Contains(args, "-2:480") {
-			t.Errorf("%s args do not scale to 480: %s", accel, args)
+		if !strings.Contains(args, "-2:480") && !strings.Contains(args, "-2:'min(480,ih)'") {
+			t.Errorf("%s args do not cap scale at 480 without upscaling: %s", accel, args)
 		}
 	}
 }

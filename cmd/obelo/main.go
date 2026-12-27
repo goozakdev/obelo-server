@@ -73,9 +73,12 @@ func run() error {
 	// manual address entry — refusing to boot over it would trade a working
 	// server for a cosmetic one.
 	advOpts := discovery.Options{IPs: cfg.AdvertiseIPs, Interface: cfg.MDNSInterface}
-	if adv, advErr := discovery.Advertise(application.Identity, cfg.ListenAddr, advOpts); advErr != nil {
+	switch adv, advErr := discovery.Advertise(application.Identity, cfg.ListenAddr, advOpts); {
+	case advErr != nil:
 		log.Printf("obelo: mDNS advertisement unavailable (%v) — clients must enter the address manually", advErr)
-	} else {
+	case adv == nil:
+		log.Printf("obelo: mDNS advertisement skipped — listening on %s, which is not reachable from the LAN", cfg.ListenAddr)
+	default:
 		// The advertised addresses are logged because they are the thing that goes
 		// wrong: a record pointing at a bridge address a client cannot route to
 		// fails exactly like a server that never advertised, and this line is the

@@ -187,7 +187,7 @@ func (r *recordingRunner) Start(_ context.Context, args []string) (transcode.Job
 	r.starts = append(r.starts, args)
 	// The last arg is the playlist path; its dir is the scratch dir.
 	r.outputDir = filepath.Dir(args[len(args)-1])
-	j := &recordingJob{}
+	j := &recordingJob{done: make(chan struct{})}
 	r.jobs = append(r.jobs, j)
 	if r.writeSeg {
 		if n, ok := startNumberOf(args); ok {
@@ -209,13 +209,20 @@ func (r *recordingRunner) launchCount() int {
 
 type recordingJob struct {
 	mu     sync.Mutex
+	done   chan struct{}
 	killed bool
 }
 
-func (j *recordingJob) Wait() error { return nil }
+func (j *recordingJob) Wait() error {
+	<-j.done
+	return nil
+}
 func (j *recordingJob) Kill() error {
 	j.mu.Lock()
-	j.killed = true
+	if !j.killed {
+		j.killed = true
+		close(j.done)
+	}
 	j.mu.Unlock()
 	return nil
 }
@@ -286,6 +293,7 @@ func TestRealignSupersedesJobAndRenumbers(t *testing.T) {
 			return transcode.TranscodeArgs(job)
 		},
 	}, dec)
+	t.Cleanup(func() { m.End(s.ID) })
 
 	rt, ok := m.remuxRuntimeFor(s.ID)
 	if !ok {
@@ -363,6 +371,7 @@ func TestAudioOnlyTranscodeServesFfmpegPlaylistWithoutRealign(t *testing.T) {
 			})
 		},
 	}, dec)
+	t.Cleanup(func() { m.End(s.ID) })
 
 	rt, ok := m.remuxRuntimeFor(s.ID)
 	if !ok {
@@ -421,6 +430,7 @@ func TestRealignNotTriggeredForNearbySegment(t *testing.T) {
 			return transcode.TranscodeArgs(transcode.TranscodeJob{SourcePath: dec.File.Path, OutputDir: outputDir, Seek: seek})
 		},
 	}, dec)
+	t.Cleanup(func() { m.End(s.ID) })
 	rt, _ := m.remuxRuntimeFor(s.ID)
 	if err := rt.EnsureStarted(); err != nil {
 		t.Fatalf("EnsureStarted: %v", err)
@@ -474,6 +484,7 @@ func TestFMP4CopyRealignsOnJump(t *testing.T) {
 			})
 		},
 	}, dec)
+	t.Cleanup(func() { m.End(s.ID) })
 	rt, ok := m.remuxRuntimeFor(s.ID)
 	if !ok {
 		t.Fatal("no runtime for fMP4 copy session")
@@ -612,6 +623,7 @@ func TestEnsureStartedRetriesAfterATransientFailure(t *testing.T) {
 		buildArgs:  func(seek transcode.SeekOffset) []string { return []string{"x"} },
 		scratchDir: filepath.Join(t.TempDir(), "sess"),
 	}
+	t.Cleanup(rt.teardown)
 	if err := rt.EnsureStarted(); err == nil {
 		t.Fatal("first EnsureStarted succeeded, want the spawn error")
 	}
@@ -655,6 +667,7 @@ func TestRealignIsANoOpForATargetTheJobAlreadyCovers(t *testing.T) {
 		scratchDir:     t.TempDir(),
 		segmentSeconds: transcode.SegmentSeconds,
 	}
+	t.Cleanup(rt.teardown)
 	if err := rt.EnsureStarted(); err != nil {
 		t.Fatalf("EnsureStarted: %v", err)
 	}
@@ -748,6 +761,7 @@ func runGatedBurst(t *testing.T, wantLaunches int) {
 		rt.mu.Lock()
 		start := rt.startNumber
 		rt.mu.Unlock()
+		rt.teardown()
 		if start != 100 {
 			t.Fatalf("round %d: job ended positioned at %d, want 100 (the lowest target; %d launches)", round, start, runner.launchCount())
 		}

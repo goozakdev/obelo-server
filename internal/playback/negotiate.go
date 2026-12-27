@@ -534,11 +534,22 @@ func SelectEdition(profile DeviceProfile, constraints Constraints, editions []st
 		if unsup.Reason == ReasonContainer {
 			rdec, rUnsup := negotiateRemux(profile, constraints, ed, f)
 			if rUnsup == nil {
-				if bestRemux == nil || better(rdec, *bestRemux) {
-					d := rdec
-					bestRemux = &d
+				if partsApproved(profile, constraints, rdec) {
+					if bestRemux == nil || better(rdec, *bestRemux) {
+						d := rdec
+						bestRemux = &d
+					}
+					continue
 				}
-				continue
+				// A multi-part Edition whose parts are not all approved cannot safely
+				// remux via the concat demuxer: escalate to transcode instead.
+				if tdec, tUnsup := negotiateTranscode(profile, constraints, ed, f); tUnsup == nil {
+					if bestTranscode == nil || better(tdec, *bestTranscode) {
+						d := tdec
+						bestTranscode = &d
+					}
+					continue
+				}
 			}
 			unsup = rUnsup // the deeper, transcode-classified reason
 		}
@@ -583,26 +594,34 @@ func SelectEdition(profile DeviceProfile, constraints Constraints, editions []st
 // partsApproved reports whether every part of a MULTI-PART Edition may be COPIED
 // (remuxed, or video-copied) as part 1's Decision describes. The parts are joined by
 // the concat demuxer, which maps by ABSOLUTE ffmpeg stream index taken from part 1's
-// layout, so a later part is only known to carry the approved track when it has the
-// SAME layout as part 1: the same stored Streams, in the same order, with the same
-// ffmpeg Index and the same kind at each position, and the same video codec at the
-// mapped Index. The stored Index (not the slice position) is the identity because the
+// layout, so a later part is only known to carry the approved tracks when it has the
+// SAME layout as part 1: unique stored Stream.Index values (duplicate/all-zero indexes
+// cannot uniquely identify a stream), the same stored Streams in the same order with
+// the same ffmpeg Index and the same kind at each position, the same video codec at
+// the mapped Index, and the same audio codec (and compatible channel count) at the
+// mapped audio Index (plus every audio Index when the session is demuxed into audio
+// renditions). The stored Index (not the slice position) is the identity because the
 // scanner drops data and attachment streams, so positions shift against ffmpeg's
-// numbering. Its track at that Index must then pass the checks part 1's did: decodable
-// by the profile within the session cap (videoStreamDecodable) and within the User's
-// resolution ceiling (a track of unknown height counts as within). A part with no
-// probed Streams cannot be proven identical, so it fails, as does part 1 when it has
-// none. True for an ordinary single-File Edition and for audio-only Decisions, which
-// have no video to carry.
+// numbering. Each later part's mapped video track must then pass the checks part 1's
+// did: decodable by the profile within the session cap (videoStreamDecodable) and
+// within the User's resolution ceiling (a track of unknown height counts as within).
+// A part with no probed Streams cannot be proven identical, so it fails, as does part
+// 1 when it has none. True for an ordinary single-File Edition and for audio-only
+// Decisions, which have no video to carry.
 func partsApproved(profile DeviceProfile, constraints Constraints, dec Decision) bool {
 	if dec.AudioOnly || !dec.Edition.IsMultiPart() {
 		return true
 	}
 	first := dec.File.Streams
-	idx, ok := mappedVideoAbs(dec.File, dec.VideoStream.ID)
+	if !uniqueStreamIndexes(first) {
+		return false
+	}
+	vIdx, ok := mappedVideoAbs(dec.File, dec.VideoStream.ID)
 	if !ok {
 		return false
 	}
+	aIdx, hasAudio := mappedAudioAbs(dec.File, dec.AudioStream.ID)
+	demuxed := IsDemuxed(dec)
 	ceil := resolutionHeight(constraints.CeilingResolution)
 	for _, part := range dec.Edition.Parts() {
 		if part.ID == dec.File.ID {
@@ -611,20 +630,131 @@ func partsApproved(profile DeviceProfile, constraints Constraints, dec Decision)
 		if len(part.Streams) != len(first) {
 			return false
 		}
-		var s, f store.Stream
+		var sv, fv store.Stream
+		var sa, fa store.Stream
 		for i := range first {
 			if part.Streams[i].Index != first[i].Index || part.Streams[i].Kind != first[i].Kind {
 				return false
 			}
-			if first[i].Index == idx {
-				s, f = part.Streams[i], first[i]
+			if first[i].Index == vIdx {
+				sv, fv = part.Streams[i], first[i]
+			}
+			if hasAudio && first[i].Index == aIdx {
+				sa, fa = part.Streams[i], first[i]
+			}
+			if demuxed && first[i].Kind == "audio" {
+				if !sameCodec(part.Streams[i].Codec, first[i].Codec) {
+					return false
+				}
+				if part.Streams[i].Channels > 0 && first[i].Channels > 0 && part.Streams[i].Channels != first[i].Channels {
+					return false
+				}
 			}
 		}
-		if s.Codec != f.Codec || isCoverArtStream(s) || !videoStreamDecodable(profile, constraints, s) || ceil > 0 && s.Height > ceil {
+		if !sameCodec(sv.Codec, fv.Codec) || isCoverArtStream(sv) || !videoStreamDecodable(profile, constraints, sv) || ceil > 0 && sv.Height > ceil {
 			return false
+		}
+		if hasAudio {
+			partAudioCodec := firstNonEmpty(sa.Codec, part.AudioCodec)
+			firstAudioCodec := firstNonEmpty(fa.Codec, dec.File.AudioCodec)
+			if !sameCodec(partAudioCodec, firstAudioCodec) {
+				return false
+			}
+			if profile.MaxAudioChannels > 0 && sa.Channels > profile.MaxAudioChannels {
+				return false
+			}
+			if sa.Channels > 0 && fa.Channels > 0 && sa.Channels != fa.Channels {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// partsConcatDemuxerSafe reports whether a MULTI-PART Edition's parts can safely be
+// joined by ffmpeg's concat demuxer (`-f concat`) during a transcode. Unlike
+// partsApproved (which also checks client decodability and ceilings for copy/remux),
+// this checks the structural invariants ffmpeg's concat demuxer requires to decode
+// every part without stalling or producing unreadable segments: unique Stream.Index
+// values, identical stream count/Index/Kind layout across all parts, identical mapped
+// video codec and dimensions, and identical mapped audio codec and channel count (for
+// every audio stream when demuxed). When false, the transcode must join parts via
+// multi-input `-i part1 -i part2 ...` with a normalizing `concat` filtergraph.
+func partsConcatDemuxerSafe(dec Decision) bool {
+	if !dec.Edition.IsMultiPart() {
+		return true
+	}
+	first := dec.File.Streams
+	if len(first) == 0 || !uniqueStreamIndexes(first) {
+		return false
+	}
+	vIdx, hasVideo := mappedVideoAbs(dec.File, dec.VideoStream.ID)
+	if !dec.AudioOnly && !hasVideo {
+		return false
+	}
+	aIdx, hasAudio := mappedAudioAbs(dec.File, dec.AudioStream.ID)
+	demuxed := IsDemuxed(dec)
+	for _, part := range dec.Edition.Parts() {
+		if part.ID == dec.File.ID {
+			continue
+		}
+		if len(part.Streams) != len(first) {
+			return false
+		}
+		var sv, fv store.Stream
+		var sa, fa store.Stream
+		for i := range first {
+			if part.Streams[i].Index != first[i].Index || part.Streams[i].Kind != first[i].Kind {
+				return false
+			}
+			if !dec.AudioOnly && first[i].Index == vIdx {
+				sv, fv = part.Streams[i], first[i]
+			}
+			if hasAudio && first[i].Index == aIdx {
+				sa, fa = part.Streams[i], first[i]
+			}
+			if demuxed && first[i].Kind == "audio" {
+				if !sameCodec(part.Streams[i].Codec, first[i].Codec) || part.Streams[i].Channels != first[i].Channels {
+					return false
+				}
+			}
+		}
+		if !dec.AudioOnly {
+			if !sameCodec(sv.Codec, fv.Codec) || isCoverArtStream(sv) || sv.Width != fv.Width || sv.Height != fv.Height {
+				return false
+			}
+		}
+		if hasAudio {
+			partAudioCodec := firstNonEmpty(sa.Codec, part.AudioCodec)
+			firstAudioCodec := firstNonEmpty(fa.Codec, dec.File.AudioCodec)
+			if !sameCodec(partAudioCodec, firstAudioCodec) || sa.Channels != fa.Channels {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// uniqueStreamIndexes reports whether every Stream in streams carries a distinct
+// stored ffmpeg Stream.Index. Duplicate or all-zero indexes would make absolute-index
+// lookup ambiguous, so multi-part concat-demuxer checks reject them.
+func uniqueStreamIndexes(streams []store.Stream) bool {
+	if len(streams) == 0 {
+		return false
+	}
+	seen := make(map[int]struct{}, len(streams))
+	for _, s := range streams {
+		if _, dup := seen[s.Index]; dup {
+			return false
+		}
+		seen[s.Index] = struct{}{}
+	}
+	return true
+}
+
+// sameCodec compares two codec names case-insensitively after trimming whitespace.
+func sameCodec(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
 // mappedVideoAbs returns the ABSOLUTE ffmpeg stream index (the stored Stream.Index) of
@@ -649,6 +779,25 @@ func mappedVideoAbs(f store.File, streamID string) (int, bool) {
 		}
 	}
 	return firstReal, firstReal >= 0
+}
+
+// mappedAudioAbs returns the ABSOLUTE ffmpeg stream index (the stored Stream.Index) of
+// the audio Stream a Decision maps: the one named by streamID, else the first audio
+// Stream. False when the File has no probed audio Streams.
+func mappedAudioAbs(f store.File, streamID string) (int, bool) {
+	first := -1
+	for _, s := range f.Streams {
+		if s.Kind != "audio" {
+			continue
+		}
+		if streamID != "" && s.ID == streamID {
+			return s.Index, true
+		}
+		if first < 0 {
+			first = s.Index
+		}
+	}
+	return first, first >= 0
 }
 
 // encodeForParts turns a remux of a multi-part Edition whose parts are not all

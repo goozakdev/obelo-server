@@ -6,35 +6,269 @@ import (
 	"net"
 	"strings"
 	"testing"
+
+	"github.com/goozakdev/obelo-server/internal/server"
 )
 
-func TestPortFrom(t *testing.T) {
-	// Advertising the wrong port yields a server that is discoverable and
-	// unreachable — strictly worse than not being discoverable. So parse, never
-	// guess.
-	ok := map[string]int{
-		":8080":          8080,
-		"0.0.0.0:8099":   8099,
-		"127.0.0.1:8080": 8080,
-		"  :8080  ":      8080,
-		"[::]:8080":      8080,
-		"[::1]:9000":     9000,
+func TestParseListenAddr(t *testing.T) {
+	// Advertising the wrong port or ignoring a loopback/specific bind host
+	// yields a server that is discoverable and unreachable — strictly worse
+	// than not being discoverable. So parse both host and port, never guess.
+	cases := []struct {
+		addr     string
+		wantPort int
+		wantKind listenKind
+		wantIP   string
+	}{
+		// Wildcard binds: all local interfaces accept connections.
+		{addr: ":8080", wantPort: 8080, wantKind: listenWildcard},
+		{addr: "  :8080  ", wantPort: 8080, wantKind: listenWildcard},
+		{addr: "0.0.0.0:8099", wantPort: 8099, wantKind: listenWildcard},
+		{addr: "[::]:8080", wantPort: 8080, wantKind: listenWildcard},
+		{addr: "[::ffff:0.0.0.0]:8080", wantPort: 8080, wantKind: listenWildcard},
+		{addr: "media.lan:8080", wantPort: 8080, wantKind: listenWildcard},
+
+		// Loopback and link-local binds: unreachable from other hosts on the LAN.
+		{addr: "127.0.0.1:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "127.0.1.1:18080", wantPort: 18080, wantKind: listenUnreachable},
+		{addr: "[::1]:9000", wantPort: 9000, wantKind: listenUnreachable},
+		{addr: "[::ffff:127.0.0.1]:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "localhost:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "LOCALHOST:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "localhost.:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "obelo.localhost:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "169.254.7.7:8080", wantPort: 8080, wantKind: listenUnreachable},
+		{addr: "[fe80::1%en0]:8080", wantPort: 8080, wantKind: listenUnreachable},
+
+		// Specific LAN/global binds: only the bound IP is listening.
+		{addr: "192.168.1.50:8080", wantPort: 8080, wantKind: listenSpecific, wantIP: "192.168.1.50"},
+		{addr: "10.0.0.5:8099", wantPort: 8099, wantKind: listenSpecific, wantIP: "10.0.0.5"},
+		{addr: "[fd00::1]:8080", wantPort: 8080, wantKind: listenSpecific, wantIP: "fd00::1"},
+		{addr: "[2001:db8::1]:8080", wantPort: 8080, wantKind: listenSpecific, wantIP: "2001:db8::1"},
+		{addr: "[::ffff:192.168.1.50]:8080", wantPort: 8080, wantKind: listenSpecific, wantIP: "192.168.1.50"},
 	}
-	for addr, want := range ok {
-		got, err := portFrom(addr)
+
+	for _, tc := range cases {
+		got, err := parseListenAddr(tc.addr)
 		if err != nil {
-			t.Errorf("portFrom(%q) errored: %v", addr, err)
+			t.Errorf("parseListenAddr(%q) errored: %v", tc.addr, err)
 			continue
 		}
-		if got != want {
-			t.Errorf("portFrom(%q) = %d, want %d", addr, got, want)
+		if got.port != tc.wantPort {
+			t.Errorf("parseListenAddr(%q).port = %d, want %d", tc.addr, got.port, tc.wantPort)
+		}
+		if got.kind != tc.wantKind {
+			t.Errorf("parseListenAddr(%q).kind = %v, want %v", tc.addr, got.kind, tc.wantKind)
+		}
+		if tc.wantIP == "" {
+			if got.ip != nil {
+				t.Errorf("parseListenAddr(%q).ip = %v, want nil", tc.addr, got.ip)
+			}
+		} else {
+			if got.ip == nil || got.ip.String() != tc.wantIP {
+				t.Errorf("parseListenAddr(%q).ip = %v, want %s", tc.addr, got.ip, tc.wantIP)
+			}
 		}
 	}
 
 	for _, addr := range []string{"", "8080", "0.0.0.0", ":", ":0", ":notaport", ":99999"} {
-		if got, err := portFrom(addr); err == nil {
-			t.Errorf("portFrom(%q) = %d, want an error", addr, got)
+		if got, err := parseListenAddr(addr); err == nil {
+			t.Errorf("parseListenAddr(%q) = %+v, want an error", addr, got)
 		}
+	}
+}
+
+func TestResolveAdvertisedIPs(t *testing.T) {
+	discoveredLAN := ipsOf(t, "192.168.1.10", "10.0.0.2")
+
+	t.Run("wildcard discovers interface IPs", func(t *testing.T) {
+		for _, addr := range []string{":8080", "0.0.0.0:8080", "[::]:8080"} {
+			target, err := parseListenAddr(addr)
+			if err != nil {
+				t.Fatalf("parseListenAddr(%q): %v", addr, err)
+			}
+			called := false
+			got, err := resolveAdvertisedIPs(target, nil, func() ([]net.IP, error) {
+				called = true
+				return discoveredLAN, nil
+			})
+			if err != nil {
+				t.Fatalf("resolveAdvertisedIPs(%q) errored: %v", addr, err)
+			}
+			if !called {
+				t.Errorf("resolveAdvertisedIPs(%q) did not invoke interface discovery", addr)
+			}
+			if want := "192.168.1.10,10.0.0.2"; strings.Join(strsOf(got), ",") != want {
+				t.Errorf("resolveAdvertisedIPs(%q) = %v, want %s", addr, strsOf(got), want)
+			}
+		}
+	})
+
+	t.Run("wildcard with explicit opts.IPs skips discovery", func(t *testing.T) {
+		target, err := parseListenAddr(":8080")
+		if err != nil {
+			t.Fatalf("parseListenAddr: %v", err)
+		}
+		got, err := resolveAdvertisedIPs(target, []string{"192.168.1.99"}, func() ([]net.IP, error) {
+			t.Fatal("discover should not be called when opts.IPs is set")
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatalf("resolveAdvertisedIPs errored: %v", err)
+		}
+		if want := "192.168.1.99"; strings.Join(strsOf(got), ",") != want {
+			t.Errorf("resolveAdvertisedIPs = %v, want %s", strsOf(got), want)
+		}
+	})
+
+	t.Run("loopback without opts.IPs skips advertisement", func(t *testing.T) {
+		for _, addr := range []string{
+			"127.0.0.1:18080",
+			"127.0.0.2:18080",
+			"[::1]:18080",
+			"[::ffff:127.0.0.1]:18080",
+			"localhost:18080",
+			"LOCALHOST.:18080",
+			"obelo.localhost:18080",
+			"169.254.1.2:18080",
+			"[fe80::1%en0]:18080",
+		} {
+			target, err := parseListenAddr(addr)
+			if err != nil {
+				t.Fatalf("parseListenAddr(%q): %v", addr, err)
+			}
+			got, err := resolveAdvertisedIPs(target, nil, func() ([]net.IP, error) {
+				t.Fatalf("discover should not be called for unreachable bind %q", addr)
+				return nil, nil
+			})
+			if err != nil {
+				t.Errorf("resolveAdvertisedIPs(%q) errored: %v", addr, err)
+			}
+			if got != nil {
+				t.Errorf("resolveAdvertisedIPs(%q) = %v, want nil (skip advertising)", addr, strsOf(got))
+			}
+		}
+	})
+
+	t.Run("loopback with explicit opts.IPs honours override", func(t *testing.T) {
+		for _, addr := range []string{"127.0.0.1:18080", "[::1]:18080", "localhost:18080"} {
+			target, err := parseListenAddr(addr)
+			if err != nil {
+				t.Fatalf("parseListenAddr(%q): %v", addr, err)
+			}
+			got, err := resolveAdvertisedIPs(target, []string{"192.168.1.50", "fd00::1"}, func() ([]net.IP, error) {
+				t.Fatalf("discover should not be called when opts.IPs is set")
+				return nil, nil
+			})
+			if err != nil {
+				t.Fatalf("resolveAdvertisedIPs(%q) errored: %v", addr, err)
+			}
+			if want := "192.168.1.50,fd00::1"; strings.Join(strsOf(got), ",") != want {
+				t.Errorf("resolveAdvertisedIPs(%q) = %v, want %s", addr, strsOf(got), want)
+			}
+		}
+	})
+
+	t.Run("loopback with malformed opts.IPs fails loudly", func(t *testing.T) {
+		target, err := parseListenAddr("127.0.0.1:18080")
+		if err != nil {
+			t.Fatalf("parseListenAddr: %v", err)
+		}
+		if _, err := resolveAdvertisedIPs(target, []string{"not-an-ip"}, func() ([]net.IP, error) {
+			t.Fatal("discover should not be called when opts.IPs is set")
+			return nil, nil
+		}); err == nil {
+			t.Fatal("resolveAdvertisedIPs accepted malformed opts.IPs on loopback")
+		}
+	})
+
+	t.Run("specific LAN IP advertises only that bound IP", func(t *testing.T) {
+		cases := map[string]string{
+			"192.168.1.50:8080":          "192.168.1.50",
+			"[fd00::1]:8080":             "fd00::1",
+			"[::ffff:192.168.1.50]:8080": "192.168.1.50",
+		}
+		for addr, want := range cases {
+			target, err := parseListenAddr(addr)
+			if err != nil {
+				t.Fatalf("parseListenAddr(%q): %v", addr, err)
+			}
+			got, err := resolveAdvertisedIPs(target, nil, func() ([]net.IP, error) {
+				t.Fatalf("discover should not be called for specific bind %q", addr)
+				return discoveredLAN, nil
+			})
+			if err != nil {
+				t.Fatalf("resolveAdvertisedIPs(%q) errored: %v", addr, err)
+			}
+			if strings.Join(strsOf(got), ",") != want {
+				t.Errorf("resolveAdvertisedIPs(%q) = %v, want [%s]", addr, strsOf(got), want)
+			}
+		}
+	})
+
+	t.Run("specific LAN IP with explicit opts.IPs honours override", func(t *testing.T) {
+		target, err := parseListenAddr("192.168.1.50:8080")
+		if err != nil {
+			t.Fatalf("parseListenAddr: %v", err)
+		}
+		got, err := resolveAdvertisedIPs(target, []string{"10.0.0.9"}, func() ([]net.IP, error) {
+			t.Fatal("discover should not be called when opts.IPs is set")
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatalf("resolveAdvertisedIPs errored: %v", err)
+		}
+		if want := "10.0.0.9"; strings.Join(strsOf(got), ",") != want {
+			t.Errorf("resolveAdvertisedIPs = %v, want %s", strsOf(got), want)
+		}
+	})
+}
+
+func TestAdvertiseSkipsLoopback(t *testing.T) {
+	id := server.Identity{ID: "00000000-0000-0000-0000-000000000001", Name: "Test"}
+
+	for _, addr := range []string{
+		"127.0.0.1:18080",
+		"127.0.0.2:18080",
+		"[::1]:18080",
+		"[::ffff:127.0.0.1]:18080",
+		"localhost:18080",
+		"LOCALHOST.:18080",
+		"obelo.localhost:18080",
+		"169.254.1.2:18080",
+		"[fe80::1%en0]:18080",
+	} {
+		adv, err := Advertise(id, addr, Options{})
+		if err != nil {
+			t.Errorf("Advertise(%q) returned error %v, want nil", addr, err)
+		}
+		if adv != nil {
+			_ = adv.Close()
+			t.Errorf("Advertise(%q) returned %+v, want nil (no responder started)", addr, adv)
+		}
+		// Nil *Advertiser must remain a safe no-op closer.
+		if err := adv.Close(); err != nil {
+			t.Errorf("nil Advertiser.Close() for %q returned %v, want nil", addr, err)
+		}
+	}
+
+	// Skipping loopback happens before interface resolution, so an unset or
+	// unrelated interface name does not turn a clean skip into an error.
+	adv, err := Advertise(id, "127.0.0.1:18080", Options{Interface: "nonexistent-iface-0"})
+	if err != nil || adv != nil {
+		if adv != nil {
+			_ = adv.Close()
+		}
+		t.Fatalf("Advertise(loopback, nonexistent iface) = (%v, %v), want (nil, nil)", adv, err)
+	}
+
+	// Explicit opts.IPs on loopback is still validated rather than silently
+	// skipped, so an operator typo surfaces in the boot log.
+	if adv, err := Advertise(id, "127.0.0.1:18080", Options{IPs: []string{"not-an-ip"}}); err == nil {
+		if adv != nil {
+			_ = adv.Close()
+		}
+		t.Fatal("Advertise(loopback, malformed opts.IPs) succeeded, want error")
 	}
 }
 

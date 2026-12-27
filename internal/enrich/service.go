@@ -1756,6 +1756,11 @@ func (s *Service) processLeaf(ctx context.Context, snap providerSnapshot, lw lea
 		res.Unmatched++
 		return s.store.SetTitleEnrichmentStatus(t.ID, "unmatched", lw.unmatchedReason(err))
 	case err != nil:
+		// If the caller's own context was cancelled (e.g., enrichment worker shutdown),
+		// propagate cancellation rather than masking it or charging the Title a failure.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
 		// Non-fatal: log + record the failure, keep going (story 36). Whether that
 		// failure parks the Title or schedules a retry is the classification in
 		// recordLeafFailure (ADR-0048).
@@ -1888,6 +1893,9 @@ func (s *Service) collectTVLeaves(ctx context.Context, snap providerSnapshot, li
 	}
 	var leaves []leafWork
 	for _, sh := range shows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// The Show's record, in its namespace, is what its Seasons and Episodes
 		// resolve under. The embedded {tmdb-…} token is the fallback, and it is a
 		// `tmdb` id by definition (ADR-0060 decision 2).
@@ -1920,6 +1928,9 @@ func (s *Service) collectTVLeaves(ctx context.Context, snap providerSnapshot, li
 			return nil, err
 		}
 		for _, se := range seasons {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if _, err := s.enrichParent(ctx, snap, mode, store.EntitySeason, se.ID,
 				withExternalIDs(TitleRef{Kind: "season", SeasonNumber: se.SeasonNumber},
 					idsIn(showRec.Namespace, showRec.ID)),
@@ -1984,6 +1995,9 @@ func (s *Service) collectMusicLeaves(ctx context.Context, snap providerSnapshot,
 	}
 	var leaves []leafWork
 	for _, ar := range artists {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// The Albums are read BEFORE the Artist is enriched, not after, so a few of
 		// them can ride the Artist's ref as corroboration (ADR-0053). The order used to
 		// be the other way round, which is why the Artist could only ever be resolved
@@ -2006,6 +2020,9 @@ func (s *Service) collectMusicLeaves(ctx context.Context, snap providerSnapshot,
 			return nil, err
 		}
 		for _, al := range albums {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			albumRec, err := s.enrichParent(ctx, snap, mode, store.EntityAlbum, al.ID,
 				withExternalIDs(TitleRef{Kind: "album", Title: al.Title, Album: al.Title, Year: al.Year, Artist: ar.Name},
 					idsIn(pluginapi.NamespaceMusicBrainz, al.MusicbrainzID)), parentRecord{}, parentTrusted, nil)
@@ -2691,6 +2708,9 @@ func (s *Service) enrichParent(ctx context.Context, snap providerSnapshot, mode 
 	case errors.Is(err, ErrNoMatch), err == nil && !meta.Matched:
 		return parentRecord{}, s.store.SetEntityEnrichmentStatus(entityType, entityID, "unmatched")
 	case err != nil:
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return parentRecord{}, ctx.Err()
+		}
 		return parentRecord{}, s.recordParentFailure(entityType, entityID, cur, err)
 	}
 

@@ -602,8 +602,9 @@ type backend struct {
 	// -pix_fmt yuv420p (it has no libx264-style -preset).
 	presetArgs []string
 	// scaleFilter renders the scale-down for a target height in this backend's
-	// domain: CPU/VideoToolbox "scale=-2:'min(H,ih)'" vs "scale_vaapi=-2:H" /
-	// "scale_qsv". It is only invoked when a height cap binds.
+	// domain: CPU "scale=-2:'min(H,ih)'" vs HW "scale_vaapi=-2:'min(H,ih)'" /
+	// "scale_qsv" / "scale_vt" / "scale_cuda". It is only invoked when a height cap
+	// binds, and always guards against upscaling via min(H,ih).
 	scaleFilter func(maxHeight int) string
 	// uploadFilter, when non-empty, moves CPU-decoded frames into HW surfaces
 	// before HW scale/encode (VAAPI/QSV: "format=nv12,hwupload"). Empty for CPU and
@@ -788,34 +789,37 @@ func qsvBackend() backend {
 }
 
 // vaapiScaleFilter renders the VAAPI-domain scale-down to height H with an even
-// width (-2) that preserves the aspect ratio. The frames are already on VAAPI
-// surfaces (decode hwaccel / hwupload), so the scale runs on the GPU. PlanVideo
-// only sets a height cap when the source is TALLER, so no min() upscale guard is
-// needed (the CPU path keeps one as belt-and-suspenders for its expression form).
+// width (-2) that preserves the aspect ratio, guarded by min(H,ih) so a source
+// already at/below H is never upscaled (matching cpuScaleFilter). The frames are
+// already on VAAPI surfaces (decode hwaccel / hwupload), so the scale runs on
+// the GPU.
 func vaapiScaleFilter(maxHeight int) string {
-	return "scale_vaapi=-2:" + strconv.Itoa(maxHeight)
+	return "scale_vaapi=-2:'min(" + strconv.Itoa(maxHeight) + ",ih)'"
 }
 
-// qsvScaleFilter is vaapiScaleFilter's QSV-domain analogue (scale_qsv).
+// qsvScaleFilter is vaapiScaleFilter's QSV-domain analogue (scale_qsv), with the
+// same min(H,ih) no-upscale guard.
 func qsvScaleFilter(maxHeight int) string {
-	return "scale_qsv=-2:" + strconv.Itoa(maxHeight)
+	return "scale_qsv=-2:'min(" + strconv.Itoa(maxHeight) + ",ih)'"
 }
 
 // vtScaleFilter is vaapiScaleFilter's VideoToolbox-domain analogue (scale_vt),
 // used with -hwaccel_output_format videotoolbox_vld so frames are resized on the
-// media engine. It carries no format pinning because scale_vt exposes no `format`
-// option and the VideoToolbox encoder handles conversion itself (see
-// videoToolboxBackend). scale_vt needs ffmpeg 6.0+; an older ffmpeg fails the
-// filter graph and ADR-0009's per-session fallback drops that stream to CPU.
+// media engine without upscaling (min(H,ih)). It carries no format pinning
+// because scale_vt exposes no `format` option and the VideoToolbox encoder
+// handles conversion itself (see videoToolboxBackend). scale_vt needs ffmpeg
+// 6.0+; an older ffmpeg fails the filter graph and ADR-0009's per-session
+// fallback drops that stream to CPU.
 func vtScaleFilter(maxHeight int) string {
-	return "scale_vt=-2:" + strconv.Itoa(maxHeight)
+	return "scale_vt=-2:'min(" + strconv.Itoa(maxHeight) + ",ih)'"
 }
 
 // cudaScaleFilter is vaapiScaleFilter's CUDA-domain analogue (scale_cuda), used
-// with -hwaccel_output_format cuda so decoded frames are resized in VRAM and
-// handed straight to NVENC. scale_cuda is the FREE filter shipped with ffmpeg's
-// nvcodec support (unlike scale_npp, which needs a non-free CUDA SDK build), so
-// it is present in the stock Debian ffmpeg the runtime image installs.
+// with -hwaccel_output_format cuda so decoded frames are resized in VRAM without
+// upscaling (min(H,ih)) and handed straight to NVENC. scale_cuda is the FREE
+// filter shipped with ffmpeg's nvcodec support (unlike scale_npp, which needs a
+// non-free CUDA SDK build), so it is present in the stock Debian ffmpeg the
+// runtime image installs.
 //
 // format=nv12 carries the 8-bit guarantee the old CPU-domain path got from
 // -pix_fmt yuv420p. A 10-bit source (4K HEVC being the obvious one) decodes to
@@ -826,7 +830,7 @@ func vtScaleFilter(maxHeight int) string {
 // (scale_cuda's `passthrough` default) and a real p010→nv12 conversion only where
 // one is needed.
 func cudaScaleFilter(maxHeight int) string {
-	return "scale_cuda=-2:" + strconv.Itoa(maxHeight) + ":format=nv12"
+	return "scale_cuda=-2:'min(" + strconv.Itoa(maxHeight) + ",ih)':format=nv12"
 }
 
 // IsHardware reports whether Accel a selects a hardware video encoder rather than
@@ -865,6 +869,32 @@ func cpuBackend() backend {
 // because it is derived from SegmentSeconds via itoa.
 var forceKeyFramesExpr = "expr:gte(t,n_forced*" + strconv.Itoa(SegmentSeconds) + ")"
 
+// PartInput describes one input file of a MULTI-PART Edition that is joined via
+// multi-input FFmpeg (`-i part1 -i part2 ...`) and a normalizing `concat`
+// filtergraph instead of the concat demuxer (`-f concat`). The concat demuxer
+// requires identical stream layouts, codecs, and parameters across every part; when
+// parts differ (e.g. V+A vs V+V+A, H.264 vs HEVC, AAC vs AC3, or mismatched
+// resolutions), the concat demuxer stalls or emits unreadable segments. Feeding each
+// part as its own input lets ffmpeg decode each part with its own decoder, normalize
+// resolution/SAR/pixel-format and audio sample-rate/channel-layout, and splice the
+// decoded frames continuously before encoding.
+type PartInput struct {
+	// Path is the absolute path of this part's media file.
+	Path string
+	// DurationSeconds is this part's duration in seconds, used to map a session-wide
+	// SeekOffset onto the active suffix of parts (skipping parts before StartSeconds
+	// and applying -ss only to the first active part). <= 0 means unknown duration
+	// (the part is not skipped on seek).
+	DurationSeconds float64
+	// VideoStreamIndex is the video-relative stream index (0-based, for `I:v:N`) to
+	// select from this part. Negative when no video stream should be selected
+	// (audio-only / audio-rendition jobs).
+	VideoStreamIndex int
+	// AudioStreamIndex is the audio-relative stream index (0-based, for `I:a:N`) to
+	// select from this part. Negative when this part has no audio stream.
+	AudioStreamIndex int
+}
+
 // TranscodeJob describes one transcode operation: re-encode (or selectively
 // copy) the source File's video + audio into a single HLS rendition fitting the
 // client, written into OutputDir. The playback layer fills it from the
@@ -877,12 +907,18 @@ var forceKeyFramesExpr = "expr:gte(t,n_forced*" + strconv.Itoa(SegmentSeconds) +
 // the policy — so the decision stays in one pure, unit-tested place.
 type TranscodeJob struct {
 	// SourcePath is the absolute path of the File to transcode. Ignored when
-	// ConcatListPath is set.
+	// ConcatListPath or Parts is set.
 	SourcePath string
 	// ConcatListPath, when non-empty, is an ffmpeg concat-demuxer list file naming a
 	// MULTI-PART Edition's parts in play order, so the encode covers the whole work
-	// rather than only its first file. See inputArgs.
+	// rather than only its first file. See inputArgs. Ignored when Parts is non-empty.
 	ConcatListPath string
+	// Parts, when non-empty, joins a heterogeneous MULTI-PART Edition via separate
+	// `-i` inputs and a normalizing `concat` filtergraph instead of the concat
+	// demuxer. Takes precedence over ConcatListPath and SourcePath, always re-encodes
+	// on the CPU filter domain (no stream copy), and supports session-wide seeking
+	// across parts via PartInput.DurationSeconds.
+	Parts []PartInput
 	// OutputDir is the session scratch directory (already created by the caller).
 	OutputDir string
 
@@ -981,6 +1017,11 @@ type VideoPlan struct {
 	// MaxHeight, when > 0 and the source is taller, scales the video DOWN to this
 	// height (preserving aspect ratio, never upscaling). Ignored when Copy is set.
 	MaxHeight int
+	// TargetWidth, when > 0 alongside MaxHeight on a multi-input concat-filtergraph
+	// transcode (TranscodeJob.Parts), pins the normalized canvas width so parts with
+	// differing resolutions or aspect ratios are scaled and letterboxed/pillarboxed
+	// to identical dimensions before concat. 0 falls back to scale=-2:<MaxHeight>.
+	TargetWidth int
 	// MaxBitrate, when > 0, caps the encoded video bitrate (bits/sec) via -b:v and
 	// a matching -maxrate/-bufsize. Ignored when Copy is set.
 	MaxBitrate int64
@@ -1162,6 +1203,9 @@ func overlayVideoLabel(idx *int) string {
 //
 // OutputDir must be absolute (the session layer guarantees this).
 func TranscodeArgs(job TranscodeJob) []string {
+	if len(job.Parts) > 0 {
+		return multiPartTranscodeArgs(job)
+	}
 	args := []string{"-nostdin", "-y"}
 
 	// Resolve the video encode backend up front: a HW re-encode contributes
@@ -1314,12 +1358,17 @@ func TranscodeArgs(job TranscodeJob) []string {
 // analogue of RemuxJob/TranscodeJob — a pure arg description the Runner executes.
 type AudioRenditionJob struct {
 	// SourcePath is the absolute path of the multi-audio File. Ignored when
-	// ConcatListPath is set.
+	// ConcatListPath or Parts is set.
 	SourcePath string
 	// ConcatListPath mirrors RemuxJob/TranscodeJob for a MULTI-PART Edition: the
 	// rendition must span the same parts as the video variant it accompanies, or the
-	// audio would run out partway through. See inputArgs.
+	// audio would run out partway through. See inputArgs. Ignored when Parts is set.
 	ConcatListPath string
+	// Parts, when non-empty, joins a heterogeneous MULTI-PART Edition's audio via
+	// separate `-i` inputs and an audio `concat` filtergraph (normalizing sample
+	// format, sample rate, and channel layout before concatenating) instead of the
+	// concat demuxer. Always encodes to AAC (no stream copy).
+	Parts []PartInput
 	// OutputDir is the session scratch directory (shared with the video variant and
 	// the other renditions); PlaylistName/SegmentPattern namespace this rendition's
 	// files within it.
@@ -1366,6 +1415,9 @@ type AudioRenditionJob struct {
 // filenames so it coexists with the video variant in the shared scratch dir. No
 // process is spawned; the Runner executes the vector.
 func AudioRenditionArgs(job AudioRenditionJob) []string {
+	if len(job.Parts) > 0 {
+		return multiPartAudioRenditionArgs(job)
+	}
 	args := []string{"-nostdin", "-y"}
 	// Input seek (realignment) goes BEFORE -i; empty for the from-the-top launch.
 	args = append(args, job.Seek.inputSeekArgs()...)
@@ -1380,6 +1432,297 @@ func AudioRenditionArgs(job AudioRenditionJob) []string {
 	} else {
 		args = append(args, "-c:a", audioEncoderAAC)
 		args = appendAACChannelArgs(args, encodedAudioChannels(job.MaxChannels, job.SourceChannels))
+	}
+	args = append(args, job.Seek.outputOffsetArgs()...)
+	return append(args, hlsOutputArgsTyped(job.OutputDir, job.PlaylistName, job.SegmentPattern, job.InitName, job.Seek.StartNumber)...)
+}
+
+// activePart is one PartInput selected for a (possibly seeked) multi-input launch.
+type activePart struct {
+	part      PartInput
+	seekSec   float64
+	origIndex int
+}
+
+// activePartsForSeek maps a session-wide seek offset onto the active suffix of a
+// multi-part Edition: parts whose known duration ends at or before startSec are
+// skipped (never dropping the last part), and the remaining offset is applied as a
+// per-input `-ss` to the first active part. A part with unknown duration (<= 0) is
+// not skipped.
+func activePartsForSeek(parts []PartInput, startSec float64) []activePart {
+	if len(parts) == 0 {
+		return nil
+	}
+	if startSec <= 0 {
+		out := make([]activePart, len(parts))
+		for i, p := range parts {
+			out[i] = activePart{part: p, origIndex: i}
+		}
+		return out
+	}
+	rem := startSec
+	for i, p := range parts {
+		if p.DurationSeconds > 0 && rem >= p.DurationSeconds && i < len(parts)-1 {
+			rem -= p.DurationSeconds
+			continue
+		}
+		out := make([]activePart, 0, len(parts)-i)
+		out = append(out, activePart{part: p, seekSec: rem, origIndex: i})
+		for j := i + 1; j < len(parts); j++ {
+			out = append(out, activePart{part: parts[j], origIndex: j})
+		}
+		return out
+	}
+	last := len(parts) - 1
+	return []activePart{{part: parts[last], seekSec: rem, origIndex: last}}
+}
+
+// concatVideoNormalizeFilter builds the per-part video normalization filter chain
+// run before ffmpeg's `concat` filter: uniform resolution (with aspect-preserving
+// pad when TargetWidth is known, else even-width scale to MaxHeight), square pixels
+// (`setsar=1`), 8-bit `yuv420p`, and zero-based PTS (`setpts=PTS-STARTPTS`).
+func concatVideoNormalizeFilter(targetWidth, maxHeight int) string {
+	var filters []string
+	switch {
+	case targetWidth > 0 && maxHeight > 0:
+		filters = append(filters,
+			fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", targetWidth, maxHeight),
+			fmt.Sprintf("pad=%d:%d:(ow-iw)/2:(oh-ih)/2", targetWidth, maxHeight),
+		)
+	case maxHeight > 0:
+		filters = append(filters, "scale=-2:"+strconv.Itoa(maxHeight))
+	}
+	filters = append(filters, "setsar=1", "format=yuv420p", "setpts=PTS-STARTPTS")
+	return strings.Join(filters, ",")
+}
+
+// concatAudioLayout picks the single ADTS-safe FFmpeg channel layout name every part
+// in an audio `concat` filtergraph is normalized to (so parts with differing channel
+// layouts/counts splice cleanly and every output segment is ADTS-self-describing).
+func concatAudioLayout(encodedCh, sourceCh, maxCh int) string {
+	switch encodedCh {
+	case 1:
+		return "mono"
+	case 2:
+		return "stereo"
+	case 4:
+		return "4.0"
+	case 5:
+		return "5.0"
+	case 6:
+		return "5.1"
+	default:
+		if sourceCh == 3 && maxCh == 0 {
+			return "3.0"
+		}
+		return "stereo"
+	}
+}
+
+func anyPartHasAudio(parts []activePart) bool {
+	for _, ap := range parts {
+		if ap.part.AudioStreamIndex >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// multiPartTranscodeArgs builds the multi-input `concat` filtergraph ffmpeg command
+// for a heterogeneous multi-part TranscodeJob. Each active part is passed as its own
+// `-i` input (with per-part `-ss` for seeks across parts), decoded in software,
+// normalized to identical video/audio parameters, concatenated continuously, and
+// re-encoded on the CPU backend (libx264 + AAC) with forced segment-boundary
+// keyframes.
+func multiPartTranscodeArgs(job TranscodeJob) []string {
+	args := []string{"-nostdin", "-y"}
+	active := activePartsForSeek(job.Parts, job.Seek.StartSeconds)
+
+	burning := !job.AudioOnly && job.Burn != nil
+	videoOnly := job.VideoOnly && !job.AudioOnly
+	includeVideo := !job.AudioOnly
+	includeAudio := job.AudioOnly || (job.HasAudio && !videoOnly && anyPartHasAudio(active))
+
+	for _, ap := range active {
+		if ap.seekSec > 0 {
+			args = append(args, "-ss", strconv.FormatFloat(ap.seekSec, 'f', -1, 64))
+		}
+		args = append(args, "-i", ap.part.Path)
+	}
+
+	sidecarIdx := -1
+	if burning && job.Burn.isSidecar() {
+		sidecarIdx = len(active)
+		args = append(args, job.Seek.inputSeekArgs()...)
+		args = append(args, "-i", job.Burn.SidecarPath)
+	}
+
+	ch := encodedAudioChannels(job.Audio.MaxChannels, job.Audio.SourceChannels)
+	layout := concatAudioLayout(ch, job.Audio.SourceChannels, job.Audio.MaxChannels)
+	vNorm := concatVideoNormalizeFilter(job.Video.TargetWidth, job.Video.MaxHeight)
+
+	n := len(active)
+	var chains []string
+	var concatIn strings.Builder
+
+	for i, ap := range active {
+		if includeVideo {
+			vIdx := ap.part.VideoStreamIndex
+			if vIdx < 0 {
+				vIdx = 0
+			}
+			inLabel := fmt.Sprintf("[%d:v:%d]", i, vIdx)
+			if burning && !job.Burn.isSidecar() && ap.origIndex == 0 {
+				burnLabel := fmt.Sprintf("[vb%d]", i)
+				chains = append(chains, fmt.Sprintf("%s[%d:s:%d]overlay%s", inLabel, i, job.Burn.StreamIndex, burnLabel))
+				inLabel = burnLabel
+			}
+			outLabel := fmt.Sprintf("[v%d]", i)
+			if n == 1 && sidecarIdx < 0 {
+				outLabel = "[v]"
+			}
+			chains = append(chains, inLabel+vNorm+outLabel)
+			if n > 1 {
+				concatIn.WriteString(outLabel)
+			}
+		}
+		if includeAudio {
+			outLabel := fmt.Sprintf("[a%d]", i)
+			if n == 1 {
+				outLabel = "[a]"
+			}
+			if ap.part.AudioStreamIndex >= 0 {
+				chains = append(chains, fmt.Sprintf("[%d:a:%d]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=%s,asetpts=PTS-STARTPTS%s",
+					i, ap.part.AudioStreamIndex, layout, outLabel))
+			} else {
+				dur := ap.part.DurationSeconds - ap.seekSec
+				if dur <= 0 {
+					dur = 0.1
+				}
+				chains = append(chains, fmt.Sprintf("anullsrc=channel_layout=%s:sample_rate=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=%s,atrim=duration=%.3f,asetpts=PTS-STARTPTS%s",
+					layout, layout, dur, outLabel))
+			}
+			if n > 1 {
+				concatIn.WriteString(outLabel)
+			}
+		}
+	}
+
+	if n > 1 {
+		vCount, aCount := 0, 0
+		var concatOut strings.Builder
+		if includeVideo {
+			vCount = 1
+			if sidecarIdx >= 0 {
+				concatOut.WriteString("[vcat]")
+			} else {
+				concatOut.WriteString("[v]")
+			}
+		}
+		if includeAudio {
+			aCount = 1
+			concatOut.WriteString("[a]")
+		}
+		if vCount > 0 || aCount > 0 {
+			chains = append(chains, fmt.Sprintf("%sconcat=n=%d:v=%d:a=%d%s", concatIn.String(), n, vCount, aCount, concatOut.String()))
+		}
+	}
+
+	if includeVideo && sidecarIdx >= 0 {
+		srcV := "[vcat]"
+		if n == 1 {
+			srcV = "[v0]"
+		}
+		chains = append(chains, fmt.Sprintf("%s[%d:s]overlay[v]", srcV, sidecarIdx))
+	}
+
+	if len(chains) > 0 {
+		args = append(args, "-filter_complex", strings.Join(chains, ";"))
+	}
+
+	// --- video ---
+	if job.AudioOnly {
+		args = append(args, "-vn")
+	} else {
+		be := cpuBackend()
+		args = append(args, "-map", "[v]", "-c:v", be.encoder)
+		args = append(args, be.presetArgs...)
+		args = append(args, "-force_key_frames", forceKeyFramesExpr)
+		if job.Video.MaxBitrate > 0 {
+			b := strconv.FormatInt(job.Video.MaxBitrate, 10)
+			args = append(args,
+				"-b:v", b,
+				"-maxrate", b,
+				"-bufsize", strconv.FormatInt(job.Video.MaxBitrate*2, 10),
+			)
+		}
+		if videoOnly {
+			args = append(args, "-an")
+		}
+	}
+
+	// --- audio ---
+	if includeAudio {
+		args = append(args, "-map", "[a]", "-c:a", audioEncoderAAC)
+		if ch > 0 {
+			args = append(args, "-ac", strconv.Itoa(ch))
+		}
+		if job.Audio.MaxBitrate > 0 {
+			args = append(args, "-b:a", strconv.FormatInt(job.Audio.MaxBitrate, 10))
+		}
+	}
+
+	args = append(args, job.Seek.outputOffsetArgs()...)
+	return append(args, videoHlsOutput(job.OutputDir, job.FMP4, job.SegmentTimes, job.Seek.StartNumber)...)
+}
+
+// multiPartAudioRenditionArgs builds the multi-input audio `concat` filtergraph
+// ffmpeg command for one demuxed audio rendition of a heterogeneous multi-part
+// Edition. Always re-encodes to AAC so mixed-codec/mixed-layout parts splice cleanly.
+func multiPartAudioRenditionArgs(job AudioRenditionJob) []string {
+	args := []string{"-nostdin", "-y"}
+	active := activePartsForSeek(job.Parts, job.Seek.StartSeconds)
+
+	for _, ap := range active {
+		if ap.seekSec > 0 {
+			args = append(args, "-ss", strconv.FormatFloat(ap.seekSec, 'f', -1, 64))
+		}
+		args = append(args, "-i", ap.part.Path)
+	}
+
+	ch := encodedAudioChannels(job.MaxChannels, job.SourceChannels)
+	layout := concatAudioLayout(ch, job.SourceChannels, job.MaxChannels)
+
+	n := len(active)
+	var chains []string
+	var concatIn strings.Builder
+	for i, ap := range active {
+		outLabel := fmt.Sprintf("[a%d]", i)
+		if n == 1 {
+			outLabel = "[a]"
+		}
+		if ap.part.AudioStreamIndex >= 0 {
+			chains = append(chains, fmt.Sprintf("[%d:a:%d]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=%s,asetpts=PTS-STARTPTS%s",
+				i, ap.part.AudioStreamIndex, layout, outLabel))
+		} else {
+			dur := ap.part.DurationSeconds - ap.seekSec
+			if dur <= 0 {
+				dur = 0.1
+			}
+			chains = append(chains, fmt.Sprintf("anullsrc=channel_layout=%s:sample_rate=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=%s,atrim=duration=%.3f,asetpts=PTS-STARTPTS%s",
+				layout, layout, dur, outLabel))
+		}
+		if n > 1 {
+			concatIn.WriteString(outLabel)
+		}
+	}
+	if n > 1 {
+		chains = append(chains, fmt.Sprintf("%sconcat=n=%d:v=0:a=1[a]", concatIn.String(), n))
+	}
+
+	args = append(args, "-filter_complex", strings.Join(chains, ";"), "-vn", "-map", "[a]", "-c:a", audioEncoderAAC)
+	if ch > 0 {
+		args = append(args, "-ac", strconv.Itoa(ch))
 	}
 	args = append(args, job.Seek.outputOffsetArgs()...)
 	return append(args, hlsOutputArgsTyped(job.OutputDir, job.PlaylistName, job.SegmentPattern, job.InitName, job.Seek.StartNumber)...)

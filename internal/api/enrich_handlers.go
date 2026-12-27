@@ -1041,6 +1041,11 @@ func readUploadedImage(w http.ResponseWriter, r *http.Request) (data []byte, con
 		writeError(w, http.StatusBadRequest, codeBadRequest, "a multipart image upload is required", nil)
 		return nil, "", false
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	file, _, err := r.FormFile("image")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, codeBadRequest, "an image file part (\"image\") is required", nil)

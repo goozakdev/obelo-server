@@ -331,11 +331,13 @@ func (c *compiled) close(ctx context.Context) error {
 // concurrency. Two calls into it at once would share that memory, so the Plugin
 // holds one instance and serializes every call through it (ADR-0058 decision 7).
 type instance struct {
-	mod       api.Module
-	alloc     api.Function
-	free      api.Function
-	lastError api.Function
-	calls     map[string]api.Function
+	mod         api.Module
+	alloc       api.Function
+	free        api.Function
+	lastError   api.Function
+	calls       map[string]api.Function
+	freeTimeout time.Duration
+	p           *Plugin
 }
 
 // instantiate creates a fresh guest from the compiled artifact, owned by p for
@@ -388,11 +390,13 @@ func (c *compiled) instantiate(ctx context.Context, p *Plugin) (*instance, error
 		return nil, fmt.Errorf("instantiating the module: %w", err)
 	}
 	inst := &instance{
-		mod:       mod,
-		alloc:     mod.ExportedFunction(exportAlloc),
-		free:      mod.ExportedFunction(exportFree),
-		lastError: mod.ExportedFunction(exportLastError),
-		calls:     map[string]api.Function{},
+		mod:         mod,
+		alloc:       mod.ExportedFunction(exportAlloc),
+		free:        mod.ExportedFunction(exportFree),
+		lastError:   mod.ExportedFunction(exportLastError),
+		calls:       map[string]api.Function{},
+		freeTimeout: p.opts.FreeTimeout,
+		p:           p,
 	}
 	if inst.alloc == nil || inst.free == nil {
 		_ = mod.Close(ctx)
@@ -419,6 +423,51 @@ func (i *instance) call(name string) api.Function {
 	return fn
 }
 
+// invokeResult carries non-error metadata from one guest invocation: bytes is
+// the response payload size for the recycle budget (ADR-0058 decision 7), and
+// freeErr records any host post-call cleanup failure (obelo_free or last_error)
+// after the guest already answered. A non-nil freeErr tells callGuestUnder to
+// discard and rebuild the instance on the next call without failing the
+// answered call or counting a strike (ADR-0059 decision 6).
+type invokeResult struct {
+	bytes   int
+	freeErr error
+}
+
+// cleanupTimeout returns the short bounded timeout for host post-call cleanup
+// calls (obelo_free and last_error), falling back to DefaultFreeTimeout.
+func (i *instance) cleanupTimeout() time.Duration {
+	if i.freeTimeout > 0 {
+		return i.freeTimeout
+	}
+	return DefaultFreeTimeout
+}
+
+// callCleanup invokes a guest cleanup export (obelo_free, last_error) under a
+// short bounded timeout derived from context.WithoutCancel(ctx). An
+// already-expired call deadline must not kill cleanup after the guest already
+// answered (ADR-0059 decision 6), while a hanging guest allocator stays bounded
+// so it cannot stall the host. Nanosleep is capped to the same deadline.
+func (i *instance) callCleanup(ctx context.Context, fn api.Function, params ...uint64) ([]uint64, error) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.cleanupTimeout())
+	defer cancel()
+	if i.p != nil {
+		prev := i.p.callDeadline
+		if dl, ok := cleanupCtx.Deadline(); ok {
+			i.p.callDeadline = dl
+		}
+		defer func() { i.p.callDeadline = prev }()
+	}
+	return fn.Call(cleanupCtx, params...)
+}
+
+func (i *instance) freeBuf(ctx context.Context, ptr uint32) error {
+	if _, err := i.callCleanup(ctx, i.free, uint64(ptr)); err != nil {
+		return fmt.Errorf("guest free: %w", err)
+	}
+	return nil
+}
+
 // invoke is the whole hand-rolled ABI in one function: ask the guest for a
 // buffer, write the request JSON into it, call the export, read the packed
 // pointer/length it answers with, copy the bytes out, give both buffers back.
@@ -427,74 +476,92 @@ func (i *instance) call(name string) api.Function {
 // hold the recycle budget ADR-0058 decision 7 requires: a guest's linear memory
 // only ever grows, so an instance answering large payloads has to be retired on a
 // byte budget rather than kept forever.
-func (i *instance) invoke(ctx context.Context, name string, req, out any) (int, error) {
+func (i *instance) invoke(ctx context.Context, name string, req, out any) (invokeResult, error) {
 	fn := i.call(name)
 	if fn == nil {
-		return 0, fmt.Errorf("%w: %s", errNoExport, name)
+		return invokeResult{}, fmt.Errorf("%w: %s", errNoExport, name)
 	}
 	in, err := json.Marshal(req)
 	if err != nil {
-		return 0, fmt.Errorf("encoding the request: %w", err)
+		return invokeResult{}, fmt.Errorf("encoding the request: %w", err)
 	}
 	res, err := i.alloc.Call(ctx, uint64(len(in)))
 	if err != nil {
-		return 0, fmt.Errorf("guest allocator: %w", err)
+		return invokeResult{}, fmt.Errorf("guest allocator: %w", err)
 	}
 	ptr := uint32(res[0])
 	if !i.mod.Memory().Write(ptr, in) {
-		return 0, errors.New("writing the request into guest memory")
+		return invokeResult{}, errors.New("writing the request into guest memory")
 	}
 
 	packed, callErr := fn.Call(ctx, uint64(ptr), uint64(len(in)))
-	// Free the request buffer whatever happened, but never let a failure to free
-	// mask why the call itself failed.
-	if _, ferr := i.free.Call(ctx, uint64(ptr)); ferr != nil && callErr == nil {
-		callErr = fmt.Errorf("guest free: %w", ferr)
-	}
 	if callErr != nil {
-		return 0, callErr
+		// The call itself failed (trap, deadline kill, etc.). callGuestUnder
+		// closes and discards this instance anyway, so do not invoke obelo_free
+		// on a trapped or already-closed module.
+		return invokeResult{}, callErr
 	}
 	if len(packed) == 0 || packed[0] == 0 {
-		return 0, fmt.Errorf("%w: %s", errGuestRefused, i.guestError(ctx))
+		// Read last_error and free the request buffer under the short bounded
+		// cleanup context so an expired call deadline cannot clobber the refusal
+		// detail or kill a kept instance.
+		detail, cleanupErr := i.guestError(ctx)
+		if cleanupErr == nil {
+			cleanupErr = i.freeBuf(ctx, ptr)
+		}
+		return invokeResult{freeErr: cleanupErr}, fmt.Errorf("%w: %s", errGuestRefused, detail)
 	}
 
 	rptr, rlen := uint32(packed[0]>>32), uint32(packed[0])
 	buf, ok := i.mod.Memory().Read(rptr, rlen)
 	if !ok {
-		return 0, errors.New("reading the response out of guest memory")
+		return invokeResult{}, errors.New("reading the response out of guest memory")
 	}
-	// Read handed back a VIEW of guest memory. Unmarshal BEFORE freeing it.
-	err = json.Unmarshal(buf, out)
-	if _, ferr := i.free.Call(ctx, uint64(rptr)); ferr != nil && err == nil {
-		err = fmt.Errorf("guest free: %w", ferr)
+	// Read handed back a VIEW of guest memory. Unmarshal BEFORE freeing either
+	// buffer: freeing first would let a failing obelo_free close the module
+	// before we read a valid answer, or let the guest reuse rptr's bytes.
+	if err := json.Unmarshal(buf, out); err != nil {
+		return invokeResult{bytes: int(rlen)}, fmt.Errorf("the guest's response is not the contract's shape: %w", err)
 	}
-	if err != nil {
-		return int(rlen), fmt.Errorf("the guest's response is not the contract's shape: %w", err)
+
+	// The guest answered with a valid response and out is populated. Free both
+	// buffers under a short bounded cleanup context detached from the call
+	// deadline. If freeing ptr fails (trap, timeout, closed module), stop there
+	// rather than paying a second timeout on rptr; callGuestUnder will discard
+	// the instance without failing this answered call or adding a strike.
+	freeErr := i.freeBuf(ctx, ptr)
+	if freeErr == nil {
+		freeErr = i.freeBuf(ctx, rptr)
 	}
-	return int(rlen), nil
+	return invokeResult{bytes: int(rlen), freeErr: freeErr}, nil
 }
 
 // guestError reads the detail behind a 0 answer. A guest that exports no error
 // channel, or whose channel is empty, gets a sentence rather than an empty
 // message: "the call failed" with nothing after it is the least useful line a log
 // can carry.
-func (i *instance) guestError(ctx context.Context) string {
+func (i *instance) guestError(ctx context.Context) (string, error) {
 	if i.lastError == nil {
-		return "(the guest exports no " + exportLastError + ", so there is no detail)"
+		return "(the guest exports no " + exportLastError + ", so there is no detail)", nil
 	}
-	packed, err := i.lastError.Call(ctx)
-	if err != nil || len(packed) == 0 || packed[0] == 0 {
-		return "(no detail)"
+	packed, err := i.callCleanup(ctx, i.lastError)
+	if err != nil {
+		return "(no detail)", fmt.Errorf("guest last_error: %w", err)
+	}
+	if len(packed) == 0 || packed[0] == 0 {
+		return "(no detail)", nil
 	}
 	ptr := uint32(packed[0] >> 32)
 	buf, ok := i.mod.Memory().Read(ptr, uint32(packed[0]))
 	if !ok {
-		return "(unreadable detail)"
+		return "(unreadable detail)", nil
 	}
 	// last_error hands back a fresh guest buffer, like every other response. Copy
 	// it out, then give it back: a kept instance (refusalIsAnAnswer) would
 	// otherwise leak one buffer per refusal until it trapped.
 	detail := string(buf)
-	_, _ = i.free.Call(ctx, uint64(ptr))
-	return detail
+	if ferr := i.freeBuf(ctx, ptr); ferr != nil {
+		return detail, ferr
+	}
+	return detail, nil
 }

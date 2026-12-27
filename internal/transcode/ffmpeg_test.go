@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -300,8 +301,8 @@ func TestTranscodeArgsAccelVideoToolbox(t *testing.T) {
 	// VideoToolbox-domain scale, and no system-memory -pix_fmt: either a CPU scale
 	// or a -pix_fmt would force a download straight back off the surfaces.
 	scale := valueOf(args, "-vf")
-	if scale != "scale_vt=-2:720" {
-		t.Errorf("-vf = %q, want \"scale_vt=-2:720\"; args: %v", scale, args)
+	if scale != "scale_vt=-2:'min(720,ih)'" {
+		t.Errorf("-vf = %q, want \"scale_vt=-2:'min(720,ih)'\"; args: %v", scale, args)
 	}
 	if strings.Contains(scale, "scale=-2:") || strings.Contains(scale, "hwupload") {
 		t.Errorf("VideoToolbox -vf = %q, want no CPU scale or upload filter (forces a download); args: %v", scale, args)
@@ -396,8 +397,8 @@ func TestTranscodeArgsAccelNVENC(t *testing.T) {
 		t.Errorf("NVENC -hwaccel_output_format must precede -i; args: %v", args)
 	}
 	scale := valueOf(args, "-vf")
-	if scale != "scale_cuda=-2:720:format=nv12" {
-		t.Errorf("NVENC -vf = %q, want \"scale_cuda=-2:720:format=nv12\"; args: %v", scale, args)
+	if scale != "scale_cuda=-2:'min(720,ih)':format=nv12" {
+		t.Errorf("NVENC -vf = %q, want \"scale_cuda=-2:'min(720,ih)':format=nv12\"; args: %v", scale, args)
 	}
 	// format=nv12 is the 8-bit guarantee that -pix_fmt yuv420p used to provide:
 	// without it a 10-bit source reaches h264_nvenc as p010 and fails encoder init,
@@ -441,8 +442,8 @@ func TestTranscodeArgsAccelVAAPI(t *testing.T) {
 		t.Errorf("VAAPI must not carry a libx264 -preset; args: %v", args)
 	}
 	// HW-surface filter chain: nv12 hwupload then the VAAPI-domain scale.
-	if vf := valueOf(args, "-vf"); vf != "format=nv12,hwupload,scale_vaapi=-2:720" {
-		t.Errorf("VAAPI -vf = %q, want \"format=nv12,hwupload,scale_vaapi=-2:720\"; args: %v", vf, args)
+	if vf := valueOf(args, "-vf"); vf != "format=nv12,hwupload,scale_vaapi=-2:'min(720,ih)'" {
+		t.Errorf("VAAPI -vf = %q, want \"format=nv12,hwupload,scale_vaapi=-2:'min(720,ih)'\"; args: %v", vf, args)
 	}
 	assertCapAndKeyframes(t, args, "VAAPI")
 }
@@ -468,8 +469,8 @@ func TestTranscodeArgsAccelQSV(t *testing.T) {
 	if hasFlag(args, "-preset") {
 		t.Errorf("QSV must not carry a libx264 -preset; args: %v", args)
 	}
-	if vf := valueOf(args, "-vf"); vf != "format=nv12,hwupload,scale_qsv=-2:720" {
-		t.Errorf("QSV -vf = %q, want \"format=nv12,hwupload,scale_qsv=-2:720\"; args: %v", vf, args)
+	if vf := valueOf(args, "-vf"); vf != "format=nv12,hwupload,scale_qsv=-2:'min(720,ih)'" {
+		t.Errorf("QSV -vf = %q, want \"format=nv12,hwupload,scale_qsv=-2:'min(720,ih)'\"; args: %v", vf, args)
 	}
 	assertCapAndKeyframes(t, args, "QSV")
 }
@@ -492,10 +493,10 @@ func TestAllHardwareBackendsStayOnDevice(t *testing.T) {
 		wantOutF  string // the surface format decoded frames must stay in
 		wantScale string // the device-domain scale filter for a 720 cap
 	}{
-		{AccelVideoToolbox, "videotoolbox", "videotoolbox_vld", "scale_vt=-2:720"},
-		{AccelNVENC, "cuda", "cuda", "scale_cuda=-2:720:format=nv12"},
-		{AccelVAAPI, "vaapi", "vaapi", "scale_vaapi=-2:720"},
-		{AccelQSV, "qsv", "qsv", "scale_qsv=-2:720"},
+		{AccelVideoToolbox, "videotoolbox", "videotoolbox_vld", "scale_vt=-2:'min(720,ih)'"},
+		{AccelNVENC, "cuda", "cuda", "scale_cuda=-2:'min(720,ih)':format=nv12"},
+		{AccelVAAPI, "vaapi", "vaapi", "scale_vaapi=-2:'min(720,ih)'"},
+		{AccelQSV, "qsv", "qsv", "scale_qsv=-2:'min(720,ih)'"},
 	} {
 		be := videoBackend(tc.accel)
 		if !hasPair(be.initArgs, "-hwaccel", tc.wantArg) {
@@ -1867,5 +1868,100 @@ func TestAudioRenditionThreeChannelSegmentsDecodeAlone(t *testing.T) {
 	}
 	if msg, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", seg, "-f", "null", "-").CombinedOutput(); err != nil {
 		t.Errorf("segment 001 does not decode alone: %v\n%s", err, msg)
+	}
+}
+
+// TestAllHardwareScaleFiltersGuardAgainstUpscaling pins that every hardware scale
+// filter (VAAPI, QSV, VideoToolbox, CUDA) uses a min(H,ih) guard rather than a
+// fixed -2:H height, so a source shorter than MaxHeight is never upscaled even
+// when a caller passes a ceiling height (e.g. unprobed Online or multi-part runs).
+func TestAllHardwareScaleFiltersGuardAgainstUpscaling(t *testing.T) {
+	for _, tc := range []struct {
+		accel  Accel
+		wantVF string
+	}{
+		{AccelCPU, "scale=-2:'min(2160,ih)'"},
+		{AccelVAAPI, "format=nv12,hwupload,scale_vaapi=-2:'min(2160,ih)'"},
+		{AccelQSV, "format=nv12,hwupload,scale_qsv=-2:'min(2160,ih)'"},
+		{AccelVideoToolbox, "scale_vt=-2:'min(2160,ih)'"},
+		{AccelNVENC, "scale_cuda=-2:'min(2160,ih)':format=nv12"},
+	} {
+		t.Run(string(tc.accel), func(t *testing.T) {
+			args := TranscodeArgs(TranscodeJob{
+				SourcePath: "/m/x.mkv", OutputDir: "/s",
+				Video: VideoPlan{MaxHeight: 2160},
+				Accel: tc.accel,
+			})
+			if vf := valueOf(args, "-vf"); vf != tc.wantVF {
+				t.Errorf("TranscodeArgs(%q) -vf = %q, want %q", tc.accel, vf, tc.wantVF)
+			}
+		})
+	}
+}
+
+// TestVideoToolboxScaleFilterNeverUpscales runs the real ffmpeg with
+// AccelVideoToolbox on a 640x480 H.264 clip and verifies that scale_vt=-2:'min(H,ih)'
+// leaves the picture at 640x480 under a 1080p cap (never upscaling to 1440x1080)
+// and downscales it to 480x360 under a 360p cap.
+func TestVideoToolboxScaleFilterNeverUpscales(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow: runs ffmpeg; skipped under -short")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("VideoToolbox is macOS-only")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not on PATH")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src_480p.mp4")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=640x480:duration=1:rate=24",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", src).CombinedOutput(); err != nil {
+		t.Skipf("480p fixture gen failed: %v\n%s", err, out)
+	}
+	// Verify VideoToolbox decode+encode is usable in this environment (no -vf);
+	// skip cleanly on hosts/sandboxes without IOSurface access, while still failing
+	// if scale_vt rejects our expression when VideoToolbox IS available.
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+		"-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld",
+		"-i", src, "-frames:v", "1", "-c:v", videoEncoderVideoToolbox, "-f", "null", "-").CombinedOutput(); err != nil {
+		t.Skipf("VideoToolbox unavailable in this environment: %v\n%s", err, out)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		maxHeight int
+		wantSize  string
+	}{
+		{"cap_above_source_does_not_upscale", 1080, "640,480"},
+		{"cap_below_source_downscales", 360, "480,360"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outDir := filepath.Join(dir, tc.name)
+			if err := os.Mkdir(outDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			args := TranscodeArgs(TranscodeJob{
+				SourcePath: src, OutputDir: outDir,
+				Video: VideoPlan{MaxHeight: tc.maxHeight},
+				Accel: AccelVideoToolbox,
+			})
+			if out, err := exec.Command("ffmpeg", append([]string{"-loglevel", "error"}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("ffmpeg failed: %v\n%s\nargs: %v", err, out, args)
+			}
+			seg := filepath.Join(outDir, "segment000.ts")
+			probed, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
+				"-show_entries", "stream=width,height", "-of", "csv=p=0", seg).CombinedOutput()
+			if err != nil {
+				t.Fatalf("ffprobe failed: %v\n%s", err, probed)
+			}
+			if got := strings.TrimSpace(string(probed)); got != tc.wantSize {
+				t.Errorf("encoded dimensions = %q, want %q (args: %v)", got, tc.wantSize, args)
+			}
+		})
 	}
 }

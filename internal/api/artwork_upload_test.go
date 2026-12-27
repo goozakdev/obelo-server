@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -328,4 +329,63 @@ func TestArtworkUploadAdminOnlyAndSSE(t *testing.T) {
 	waitForLine(t, lines, func(s string) bool {
 		return strings.Contains(s, "event: libraryUpdated") || strings.Contains(s, `"libraryId":"`+libID+`"`)
 	})
+}
+
+// TestArtworkUploadCleansMultipartTempFiles pins a per-test temp dir and sends
+// >4 MiB uploads (above ParseMultipartForm's in-memory threshold so Go spools
+// them to disk as multipart-* files), verifying that both accepted and rejected
+// uploads remove their temp files before returning.
+func TestArtworkUploadCleansMultipartTempFiles(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide temp dir env vars.
+	requireNamingFixtures(t)
+	prov := &fakeProvider{fn: func(enrich.TitleRef) (enrich.TitleMetadata, error) { return richMeta(), nil }}
+	srv := testharness.New(t,
+		testharness.WithEnrichmentKey("test-key"),
+		testharness.WithMetadataProvider(prov),
+		testharness.WithArtworkFetcher(&fakeFetcher{data: []byte("AUTOPOSTER")}),
+	)
+	token := adminToken(t, srv)
+	libID := createMovieLibrary(t, srv, token, namingRoot(t))
+	scanLib(t, srv, token, libID, "")
+	enrichLib(t, srv, token, libID, "")
+
+	id := titleIDByName(t, srv, token, libID, "Pinned Movie")
+	url := "/api/v1/titles/" + id + "/artworkUpload?role=poster"
+
+	spoolDir := t.TempDir()
+	t.Setenv("TMPDIR", spoolDir)
+	t.Setenv("TMP", spoolDir)
+	t.Setenv("TEMP", spoolDir)
+
+	assertNoSpoolFiles := func(label string) {
+		t.Helper()
+		leftovers, err := filepath.Glob(filepath.Join(spoolDir, "multipart-*"))
+		if err != nil {
+			t.Fatalf("%s: glob spoolDir: %v", label, err)
+		}
+		if len(leftovers) != 0 {
+			t.Errorf("%s: leaked multipart temp files: %v", label, leftovers)
+		}
+	}
+
+	// Accepted upload >4 MiB (spooled to disk, under the 16 MiB cap).
+	accepted := append(jpegImage("LARGEOK"), make([]byte, 5<<20)...)
+	if st := uploadArtwork(t, srv, token, url, "image/jpeg", accepted, nil); st != http.StatusOK {
+		t.Fatalf("accepted >4 MiB upload = %d, want 200", st)
+	}
+	assertNoSpoolFiles("accepted >4 MiB upload")
+
+	// Rejected (wrong type, 415) upload >4 MiB.
+	badType := append(gifImage(), make([]byte, 5<<20)...)
+	if st := uploadArtwork(t, srv, token, url, "image/gif", badType, nil); st != http.StatusUnsupportedMediaType {
+		t.Fatalf("rejected bad-type >4 MiB upload = %d, want 415", st)
+	}
+	assertNoSpoolFiles("rejected bad-type >4 MiB upload")
+
+	// Rejected (oversize >16 MiB, 413) upload that still parses under the 17 MiB body limit.
+	oversize := append(jpegImage("BIG"), make([]byte, 16<<20)...)
+	if st := uploadArtwork(t, srv, token, url, "image/jpeg", oversize, nil); st != http.StatusRequestEntityTooLarge {
+		t.Fatalf("rejected oversize upload = %d, want 413", st)
+	}
+	assertNoSpoolFiles("rejected oversize upload")
 }

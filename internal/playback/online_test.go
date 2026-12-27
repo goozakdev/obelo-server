@@ -204,3 +204,44 @@ func TestOnlineBitrateRuleOnlyTheCeilingForcesFFmpeg(t *testing.T) {
 		t.Fatalf("looser ceiling = %+v (%v), want ffmpeg held to the stricter 2 Mbit/s", plan, why)
 	}
 }
+
+// TestPlanOnlineClampsMaxHeightToVariantHeight verifies that PlanOnline never sets
+// MaxHeight taller than the chosen variant's stated height: e.g. a 1080p variant
+// under a 2160p cap gets MaxHeight 1080 (never 2160), while an unstated-height
+// variant keeps the cap height (enforced with min(H,ih) in ffmpeg) and an uncapped
+// encode stays 0.
+func TestPlanOnlineClampsMaxHeightToVariantHeight(t *testing.T) {
+	profile4K := onlineProfile()
+	profile4K.VideoCodecs = []VideoCodecSupport{{Codec: "h264", MaxResolution: "2160p"}}
+
+	// 1080p split variant under a 2160p device/request cap → clamped to 1080, never 2160.
+	plan, why := PlanOnline(profile4K, Constraints{MaxResolution: "2160p"}, []pluginapi.OnlineVariant{split("1080p")}, true)
+	if why != nil || !plan.Transcode || plan.MaxHeight != 1080 {
+		t.Fatalf("1080p under 2160p cap = %+v (%v), want MaxHeight 1080", plan, why)
+	}
+
+	// 480p variant under a 1080p cap (e.g. non-relayable webm) → clamped to 480.
+	webm480 := pluginapi.OnlineVariant{URL: "https://m.example/480p.webm", Container: "webm", Codecs: []string{"vp9", "opus"}, Resolution: "480p"}
+	plan, why = PlanOnline(onlineProfile(), Constraints{MaxResolution: "1080p"}, []pluginapi.OnlineVariant{webm480}, true)
+	if why != nil || !plan.Transcode || plan.MaxHeight != 480 {
+		t.Fatalf("480p webm under 1080p cap = %+v (%v), want MaxHeight 480", plan, why)
+	}
+
+	// 2160p variant under a 1080p cap → still downscaled to 1080.
+	plan, why = PlanOnline(onlineProfile(), Constraints{MaxResolution: "1080p"}, []pluginapi.OnlineVariant{split("2160p")}, true)
+	if why != nil || !plan.Transcode || plan.MaxHeight != 1080 {
+		t.Fatalf("2160p under 1080p cap = %+v (%v), want MaxHeight 1080", plan, why)
+	}
+
+	// Variant with unstated height under a 1080p cap → keeps 1080 cap.
+	plan, why = PlanOnline(onlineProfile(), Constraints{MaxResolution: "1080p"}, []pluginapi.OnlineVariant{manifest()}, true)
+	if why != nil || !plan.Transcode || plan.MaxHeight != 1080 {
+		t.Fatalf("unstated manifest under 1080p cap = %+v (%v), want MaxHeight 1080", plan, why)
+	}
+
+	// No resolution cap → MaxHeight remains 0 (no scale filter emitted).
+	plan, why = PlanOnline(onlineProfile(), Constraints{}, []pluginapi.OnlineVariant{split("1080p")}, true)
+	if why != nil || !plan.Transcode || plan.MaxHeight != 0 {
+		t.Fatalf("1080p with no cap = %+v (%v), want MaxHeight 0", plan, why)
+	}
+}

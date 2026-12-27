@@ -1301,10 +1301,15 @@ func handleSessionHLS(svc *playback.Service, sessionID, file string) http.Handle
 			data, err = svc.HLSSegment(id.User.ID, sessionID, file)
 		}
 		switch {
-		case errors.Is(err, playback.ErrSessionNotFound), errors.Is(err, playback.ErrNotHLS):
+		case errors.Is(err, playback.ErrSessionNotFound), errors.Is(err, playback.ErrNotHLS), errors.Is(err, os.ErrClosed):
 			// Unknown/ended/foreign session, or a direct-play session with no HLS
 			// resource: hide existence with a 404.
 			writeError(w, http.StatusNotFound, codeNotFound, "session media unavailable", nil)
+			return
+		case errors.Is(err, playback.ErrJobFailed):
+			// The session's ffmpeg job exited abnormally — fail fast with a 5xx so
+			// the player surfaces an actionable error instead of stalling on a 404.
+			writeError(w, http.StatusServiceUnavailable, codeTranscodeFailed, "transcode job failed", nil)
 			return
 		case os.IsNotExist(err):
 			// The file the playlist references never materialized within the wait
@@ -1736,13 +1741,18 @@ func handleSessionAudioHLS(deps Deps, sessionID, file string) http.HandlerFunc {
 		}
 		switch {
 		case errors.Is(err, playback.ErrSessionNotFound), errors.Is(err, playback.ErrNotHLS),
-			errors.Is(err, playback.ErrNoAudioRendition), errors.Is(err, store.ErrNotFound):
+			errors.Is(err, playback.ErrNoAudioRendition), errors.Is(err, store.ErrNotFound),
+			errors.Is(err, os.ErrClosed):
 			writeError(w, http.StatusNotFound, codeNotFound, "session media unavailable", nil)
+			return
+		case errors.Is(err, playback.ErrJobFailed):
+			writeError(w, http.StatusServiceUnavailable, codeTranscodeFailed, "transcode job failed", nil)
 			return
 		case os.IsNotExist(err):
 			writeError(w, http.StatusNotFound, codeNotFound, "segment not available", nil)
 			return
 		case err != nil:
+			log.Printf("obelo: api: serving HLS audio %s for session %s: %v", file, sessionID, err)
 			writeError(w, http.StatusInternalServerError, codeInternal, "failed to serve HLS audio", nil)
 			return
 		}

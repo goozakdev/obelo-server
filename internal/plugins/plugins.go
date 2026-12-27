@@ -105,6 +105,13 @@ const (
 	// is all the guest has left to do, and it is the margin rather than the answer:
 	// a guest that needs longer than this to say one word is a guest that spun.
 	DefaultFetchGrace = time.Second
+	// DefaultFreeTimeout bounds one host post-call cleanup call into the guest
+	// (obelo_free, last_error). Cleanup runs under a context detached from the
+	// call's own deadline (context.WithoutCancel) so a deadline that expires right
+	// after the guest already answered cannot kill cleanup and strike the Plugin
+	// (ADR-0059 decision 6), while still bounding a misbehaving guest allocator so
+	// it cannot hang the host.
+	DefaultFreeTimeout = time.Second
 	// DefaultMaxFetchBytes caps a response body handed back to a guest. A byte
 	// payload costs what base64-in-JSON costs, and it lands in the guest's linear
 	// memory, which only ever grows.
@@ -152,6 +159,9 @@ type Options struct {
 	// answer in. A fetch ends at min(now+FetchTimeout, callDeadline−FetchGrace),
 	// which is the whole of "a fetch always returns before the call deadline".
 	FetchGrace time.Duration
+	// FreeTimeout bounds one host post-call cleanup call (obelo_free, last_error),
+	// detached from the call's own deadline.
+	FreeTimeout time.Duration
 	// MaxFetchBytes is the default body cap and MaxFetchBytesCap is the ceiling a
 	// manifest's maxFetchBytes may raise it to, clamped and logged the same way a
 	// call budget is.
@@ -244,6 +254,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.FetchGrace <= 0 {
 		o.FetchGrace = DefaultFetchGrace
+	}
+	if o.FreeTimeout <= 0 {
+		o.FreeTimeout = DefaultFreeTimeout
 	}
 	if o.MaxFetchBytes <= 0 {
 		o.MaxFetchBytes = DefaultMaxFetchBytes
@@ -991,8 +1004,8 @@ func (p *Plugin) callGuestUnder(ctx context.Context, policy callPolicy, export s
 
 	req := buildReq(callCtx)
 
-	n, err := p.instance.invoke(callCtx, export, req, out)
-	p.bytes += int64(n)
+	res, err := p.instance.invoke(callCtx, export, req, out)
+	p.bytes += int64(res.bytes)
 	if err != nil && policy.describe != "" {
 		err = outcomeOnly(policy.describe, err, callCtx.Err() != nil)
 	}
@@ -1015,6 +1028,15 @@ func (p *Plugin) callGuestUnder(ctx context.Context, policy callPolicy, export s
 		// a parked item (ADR-0048, non-transient), which is exactly what the Go
 		// providers this replaced did with a rejected key. What it must not do is
 		// take the provider off the server; see callPolicy.
+		//
+		// If post-call cleanup (obelo_free/last_error) failed, discard the instance
+		// so the next call rebuilds cleanly rather than hitting a closed or leaked
+		// module, while still counting no strike.
+		if res.freeErr != nil {
+			p.noteFreeFailure(policy, res.freeErr)
+			p.instance.close(context.Background())
+			p.instance = nil
+		}
 		p.noteRefusal(err)
 		return err
 	}
@@ -1027,7 +1049,14 @@ func (p *Plugin) callGuestUnder(ctx context.Context, policy callPolicy, export s
 		p.recordCallFailure(policy, err)
 		return err
 	}
-	if p.bytes >= p.opts.RecycleBytes {
+	if res.freeErr != nil {
+		// The guest already answered with a valid response, so do not fail the call
+		// or count a strike (ADR-0059 decision 6). Discard the instance so the next
+		// call starts fresh instead of reusing a closed or leaked module.
+		p.noteFreeFailure(policy, res.freeErr)
+		p.instance.close(context.Background())
+		p.instance = nil
+	} else if p.bytes >= p.opts.RecycleBytes {
 		// The recycle budget. Retiring a healthy instance is not a failure and is
 		// not counted as one.
 		p.instance.close(context.Background())
@@ -1035,6 +1064,17 @@ func (p *Plugin) callGuestUnder(ctx context.Context, policy callPolicy, export s
 	}
 	p.clearFailures()
 	return nil
+}
+
+// noteFreeFailure logs a host cleanup failure (obelo_free or last_error) after
+// the guest already answered. It never records a strike or overwrites lastError,
+// and withholds error details on secret-carrying calls.
+func (p *Plugin) noteFreeFailure(policy callPolicy, err error) {
+	if policy.secret {
+		p.logf("obelo: plugin %s: guest cleanup failed after response during a call that carries a credential; discarding instance", p.id)
+		return
+	}
+	p.logf("obelo: plugin %s: guest cleanup failed after response; discarding instance: %v", p.id, err)
 }
 
 func (p *Plugin) close(ctx context.Context) {

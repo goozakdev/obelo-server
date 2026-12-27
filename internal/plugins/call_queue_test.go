@@ -53,3 +53,48 @@ func TestQueuedMetadataCallDoesNotPublishSettings(t *testing.T) {
 		t.Fatal("queued call succeeded without ever running")
 	}
 }
+
+// A metadata Lookup whose caller deadline expires while queued (or that hits a
+// disabled plugin) signals Transient() == true while preserving the underlying
+// sentinel and context error, so internal/enrich retries instead of parking
+// the item (obelo-server-8w2, ADR-0048).
+func TestMetadataLookupTransientSignaling(t *testing.T) {
+	parallel(t)
+
+	type transientError interface{ Transient() bool }
+
+	t.Run("queued past caller deadline", func(t *testing.T) {
+		p := newPlugin("q", t.TempDir(), Options{CallTimeout: time.Minute, MetadataCallBudget: time.Minute})
+		p.callMu <- struct{}{} // another call holds the instance
+		g := &guestProvider{p: p, settings: pluginapi.Settings{Enabled: true}}
+
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err := g.Lookup(ctx, pluginapi.LookupRequest{Ref: pluginapi.MediaRef{Kind: "movie", Title: "Dune"}})
+		if !errors.Is(err, errQueuedPastDeadline) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want errQueuedPastDeadline wrapping context.DeadlineExceeded", err)
+		}
+		var te transientError
+		if !errors.As(err, &te) || !te.Transient() {
+			t.Fatalf("err = %v does not signal Transient()==true", err)
+		}
+		if p.Disabled() {
+			t.Error("queued-past-deadline call disabled the plugin")
+		}
+	})
+
+	t.Run("disabled plugin", func(t *testing.T) {
+		p := newPlugin("q", t.TempDir(), Options{CallTimeout: time.Minute, MetadataCallBudget: time.Minute})
+		p.refuse(errors.New("disabled after 3 consecutive failures"))
+		g := &guestProvider{p: p, settings: pluginapi.Settings{Enabled: true}}
+
+		_, err := g.Lookup(context.Background(), pluginapi.LookupRequest{Ref: pluginapi.MediaRef{Kind: "movie", Title: "Dune"}})
+		if !errors.Is(err, ErrDisabled) {
+			t.Fatalf("err = %v, want ErrDisabled", err)
+		}
+		var te transientError
+		if !errors.As(err, &te) || !te.Transient() {
+			t.Fatalf("err = %v does not signal Transient()==true", err)
+		}
+	})
+}

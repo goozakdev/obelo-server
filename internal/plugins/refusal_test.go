@@ -89,6 +89,12 @@ func TestAMetadataGuestThatAnswersAnErrorIsNotStruck(t *testing.T) {
 		if err == nil {
 			t.Fatalf("lookup %d answered; this guest refuses every call", i)
 		}
+		// A clean refusal (e.g. 401 rejected API key) must NOT signal Transient():
+		// the item must still park on the Admin's attention list (ADR-0048).
+		var te interface{ Transient() bool }
+		if errors.As(err, &te) && te.Transient() {
+			t.Fatalf("lookup %d clean refusal signaled Transient()==true: %v", i, err)
+		}
 		// The guest's own words reach the caller unchanged, prefixed by the ABI's
 		// sentence. That is what parks the item and what the operator reads.
 		if !strings.Contains(err.Error(), "the guest refused the call") ||
@@ -219,8 +225,16 @@ func TestASpinningMetadataGuestIsStillKilledCountedAndDisabled(t *testing.T) {
 		settingsFor("spin", "http://unused.example.test", "http://unused.example.test"))
 
 	for i := 1; i <= plugins.DefaultFailureThreshold; i++ {
-		if _, err := provider.Lookup(context.Background(), albumRef()); err == nil {
+		_, err := provider.Lookup(context.Background(), albumRef())
+		if err == nil {
 			t.Fatalf("lookup %d answered; a guest that never returns must be killed", i)
+		}
+		// At the item level, a deadline kill never answered the lookup and must
+		// signal Transient()==true so internal/enrich retries the item while the
+		// Plugin's own failure counter handles disabling the broken module.
+		var te interface{ Transient() bool }
+		if !errors.As(err, &te) || !te.Transient() {
+			t.Fatalf("lookup %d deadline kill did not signal Transient()==true: %v", i, err)
 		}
 	}
 	s := set.Statuses()[0]

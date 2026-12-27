@@ -123,10 +123,15 @@ type pluginProvider struct {
 //
 // OutcomeUnavailable ON A LOOKUP IS TRANSIENT, and that is the one place this
 // adapter reads an Outcome as more than outcomeError does. See lookupUnavailable.
+// Go-level call errors that never reached a definitive source refusal (e.g. a
+// queued call whose deadline expired before running, a context timeout or
+// cancellation, or a sandbox deadline kill / trap / disabled plugin) are
+// likewise marked transient under ADR-0048's "did we manage to ask?" rule. See
+// lookupCallError.
 func (a pluginProvider) Lookup(ctx context.Context, ref TitleRef) (TitleMetadata, error) {
 	resp, err := a.plugin.Lookup(ctx, pluginapi.LookupRequest{Ref: wireRefFromTitleRef(ref)})
 	if err != nil {
-		return TitleMetadata{}, err
+		return TitleMetadata{}, lookupCallError(err)
 	}
 	if resp.Outcome == pluginapi.OutcomeUnavailable {
 		return TitleMetadata{}, lookupUnavailable(resp.Detail)
@@ -135,6 +140,42 @@ func (a pluginProvider) Lookup(ctx context.Context, ref TitleRef) (TitleMetadata
 		return TitleMetadata{}, err
 	}
 	return metadataFromRecord(resp.Record), nil
+}
+
+// transientSignal is an optional structural interface a plugin host (such as
+// internal/plugins) may implement on a Lookup error to report that the failure
+// occurred before or outside a definitive source answer (queued past deadline,
+// deadline kill, guest trap, or disabled plugin) without coupling internal/enrich
+// to internal/plugins.
+type transientSignal interface {
+	Transient() bool
+}
+
+// lookupCallError classifies a Go error returned by pluginapi.MetadataProvider.Lookup
+// under ADR-0048's "did we manage to ask?" rule:
+//
+//   - an error already marked transient (IsTransient) is returned as-is;
+//   - context.DeadlineExceeded / context.Canceled (including a call queued past
+//     its caller's deadline in Plugin.callGuestUnder) is marked transient while
+//     preserving Unwrap(), so errors.Is(err, context.Canceled) and
+//     errors.Is(err, context.DeadlineExceeded) stay true;
+//   - an error carrying transientSignal (Transient() == true) is marked transient
+//     while preserving its message and unwrap chain;
+//   - anything else (notably a guest's clean refusal such as a 401 rejected API
+//     key, a missing mandatory export, or an unclassified error) stays permanent
+//     so the item parks on the Admin's attention list (ADR-0048: opt-in).
+func lookupCallError(err error) error {
+	if err == nil || IsTransient(err) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return transient(err)
+	}
+	var ts transientSignal
+	if errors.As(err, &ts) && ts.Transient() {
+		return transient(err)
+	}
+	return err
 }
 
 // lookupUnavailable is what a Plugin answering OutcomeUnavailable to a LOOKUP

@@ -133,12 +133,32 @@ var (
 
 // --- the three mandatory calls -----------------------------------------------
 
+// transientCallError marks a Metadata provider Lookup error that never produced
+// a definitive answer from the source — a call queued past its caller's deadline,
+// a disabled plugin, a deadline kill, a guest trap, or a malformed wire response
+// — so internal/enrich classifies it as transient and schedules an ADR-0048
+// retry instead of permanently parking the item.
+//
+// A guest's clean refusal (errGuestRefused, e.g. a 401 rejected API key) and a
+// missing mandatory export (errNoExport) are deliberately NOT wrapped: they are
+// definitive refusals that must still park the item for an Admin.
+//
+// Error() is unchanged and Unwrap() preserves the full error chain.
+type transientCallError struct{ err error }
+
+func (e transientCallError) Error() string   { return e.err.Error() }
+func (e transientCallError) Unwrap() error   { return e.err }
+func (e transientCallError) Transient() bool { return true }
+
 // Lookup resolves one ref to one record. It is what a Metadata provider IS, so a
 // module that does not export it is broken rather than merely limited, and the
 // error says so instead of being dressed up as "no match".
 func (g *guestProvider) Lookup(ctx context.Context, req pluginapi.LookupRequest) (pluginapi.LookupResponse, error) {
 	var resp pluginapi.LookupResponse
 	if err := g.call(ctx, exportMetadataLookup, req, &resp); err != nil {
+		if !errors.Is(err, errGuestRefused) && !errors.Is(err, errNoExport) {
+			err = transientCallError{err}
+		}
 		return pluginapi.LookupResponse{}, err
 	}
 	return resp, nil

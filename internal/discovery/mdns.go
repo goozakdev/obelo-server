@@ -35,6 +35,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -83,10 +84,12 @@ const fallbackHost = "obelo"
 // needed on a bare-metal install.
 type Options struct {
 	// IPs, when non-empty, are published verbatim in the A/AAAA records instead
-	// of the ones this package would discover. The escape hatch for every case
-	// the interface heuristics get wrong — an unusual bridge topology, a
-	// multi-homed box that should only be found on one segment, a LAN interface
-	// whose name looks virtual. Wired to OBELO_ADVERTISE_IP.
+	// of the ones this package would discover or derive from listenAddr. The
+	// escape hatch for every case the interface heuristics get wrong — an
+	// unusual bridge topology, a multi-homed box that should only be found on
+	// one segment, a LAN interface whose name looks virtual, or a local
+	// forwarder fronting a loopback listener on the same port. Wired to
+	// OBELO_ADVERTISE_IP.
 	IPs []string
 
 	// Interface, when non-empty, names the network interface the responder binds
@@ -123,15 +126,36 @@ type Advertiser struct {
 }
 
 // Advertise announces this server on the local link and returns a handle to stop
-// it. listenAddr is the server's bind address (e.g. ":8080", "0.0.0.0:8099").
+// it. listenAddr is the server's bind address (e.g. ":8080", "0.0.0.0:8099",
+// "192.168.1.50:8080", "127.0.0.1:18080").
+//
+// The host portion of listenAddr controls what is advertised when opts.IPs is
+// empty:
+//   - Wildcard ("", "0.0.0.0", "::"): discovers usable link-capable interface
+//     addresses via selectIPs.
+//   - Specific LAN/global IP (e.g. "192.168.1.50:8080", "[fd00::1]:8080"):
+//     advertises only that bound address, since unrelated NICs are not listening.
+//   - Loopback ("127.0.0.1", "::1", "localhost", etc.) or another address not
+//     reachable from the LAN (e.g. link-local): skips advertisement and returns
+//     (nil, nil). A nil *Advertiser is a safe no-op closer.
+//
+// When opts.IPs is non-empty (OBELO_ADVERTISE_IP), those addresses are validated
+// and published verbatim, overriding the host rules above.
 //
 // A discovered server is always plain http: the server binds plain HTTP and a
 // TLS-terminating reverse proxy is, by definition, not on the local link — so no
 // scheme is advertised, and clients assume http for what they discover.
 func Advertise(identity server.Identity, listenAddr string, opts Options) (*Advertiser, error) {
-	port, err := portFrom(listenAddr)
+	target, err := parseListenAddr(listenAddr)
 	if err != nil {
 		return nil, err
+	}
+
+	// Skip early when listening only on loopback (or another non-LAN address)
+	// and no explicit override was set: do not enumerate interfaces or start a
+	// responder that would point LAN clients at an address nothing listens on.
+	if len(opts.IPs) == 0 && target.kind == listenUnreachable {
+		return nil, nil
 	}
 
 	iface, err := resolveInterface(opts.Interface)
@@ -139,9 +163,12 @@ func Advertise(identity server.Identity, listenAddr string, opts Options) (*Adve
 		return nil, err
 	}
 
-	ips, err := advertisedIPs(opts.IPs, iface)
+	ips, err := advertisedIPs(target, opts.IPs, iface)
 	if err != nil {
 		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, nil
 	}
 
 	instance := instanceName(identity.Name)
@@ -153,7 +180,7 @@ func Advertise(identity server.Identity, listenAddr string, opts Options) (*Adve
 		txtPathKey + APIPath,
 	}
 
-	svc, err := mdns.NewMDNSService(instance, ServiceType, "", host, port, ips, txt)
+	svc, err := mdns.NewMDNSService(instance, ServiceType, "", host, target.port, ips, txt)
 	if err != nil {
 		return nil, fmt.Errorf("discovery: building service: %w", err)
 	}
@@ -166,7 +193,7 @@ func Advertise(identity server.Identity, listenAddr string, opts Options) (*Adve
 		server:    srv,
 		Instance:  instance,
 		Host:      host,
-		Port:      port,
+		Port:      target.port,
 		IPs:       ips,
 		Interface: opts.Interface,
 	}, nil
@@ -240,22 +267,45 @@ func resolveInterface(name string) (*net.Interface, error) {
 	return iface, nil
 }
 
-// advertisedIPs decides what goes into the A/AAAA records.
-func advertisedIPs(configured []string, iface *net.Interface) ([]net.IP, error) {
+// advertisedIPs decides what goes into the A/AAAA records, or returns (nil, nil)
+// when the server should not advertise at all.
+func advertisedIPs(target listenTarget, configured []string, iface *net.Interface) ([]net.IP, error) {
+	return resolveAdvertisedIPs(target, configured, func() ([]net.IP, error) {
+		links, err := readLinks(iface)
+		if err != nil {
+			return nil, err
+		}
+		ips := selectIPs(links, preferredSourceIP())
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("discovery: no usable interface address found%s "+
+				"— set OBELO_ADVERTISE_IP to this host's LAN address", forInterface(iface))
+		}
+		return ips, nil
+	})
+}
+
+// resolveAdvertisedIPs applies the address selection precedence:
+//  1. Explicit OBELO_ADVERTISE_IP (configured) always wins and is strictly
+//     validated — it is the operator's escape hatch (ADR-0034).
+//  2. Loopback or other non-LAN-reachable bind hosts skip advertisement
+//     (returning nil, nil): LAN clients cannot reach loopback, and publishing
+//     the host's LAN NICs points clients at an address nothing is listening on.
+//  3. A specific LAN bind IP publishes only that bound IP, not unrelated NICs.
+//  4. A wildcard bind ("", 0.0.0.0, ::) discovers usable link addresses via
+//     discover.
+func resolveAdvertisedIPs(target listenTarget, configured []string, discover func() ([]net.IP, error)) ([]net.IP, error) {
 	if len(configured) > 0 {
 		return parseIPs(configured)
 	}
 
-	links, err := readLinks(iface)
-	if err != nil {
-		return nil, err
+	switch target.kind {
+	case listenUnreachable:
+		return nil, nil
+	case listenSpecific:
+		return []net.IP{target.ip}, nil
+	default:
+		return discover()
 	}
-	ips := selectIPs(links, preferredSourceIP())
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("discovery: no usable interface address found%s "+
-			"— set OBELO_ADVERTISE_IP to this host's LAN address", forInterface(iface))
-	}
-	return ips, nil
 }
 
 func forInterface(iface *net.Interface) string {
@@ -507,20 +557,92 @@ func DNSLabel(raw string) string {
 	return name
 }
 
-// portFrom extracts the port from a bind address. ":8080" and "0.0.0.0:8099" both
-// parse; a missing or non-numeric port is an error rather than a guess, because
+// listenKind classifies the host portion of a bind address for mDNS.
+type listenKind int
+
+const (
+	// listenWildcard means the server binds all local interfaces ("", "0.0.0.0",
+	// "::") or an unresolved non-localhost name where interface discovery is
+	// used to choose A/AAAA records.
+	listenWildcard listenKind = iota
+	// listenSpecific means the server binds one specific globally-unicast IP
+	// (e.g. "192.168.1.50" or "fd00::1"). Only that address is listening.
+	listenSpecific
+	// listenUnreachable means the server binds an address LAN clients cannot
+	// connect to via mDNS — loopback (127.0.0.0/8, ::1, localhost) or a
+	// link-local/non-unicast address (169.254/16, fe80::/10).
+	listenUnreachable
+)
+
+// listenTarget is the parsed form of a server bind address.
+type listenTarget struct {
+	host string
+	ip   net.IP // non-nil when kind == listenSpecific
+	port int
+	kind listenKind
+}
+
+// parseListenAddr splits a bind address into its port and host classification.
+// ":8080", "0.0.0.0:8099", "192.168.1.50:8080", and "127.0.0.1:18080" all parse;
+// a missing or non-numeric port is an error rather than a guess, because
 // advertising the wrong port produces a server that is discoverable and
 // unreachable — worse than not being discoverable at all.
-func portFrom(listenAddr string) (int, error) {
-	_, portStr, err := net.SplitHostPort(strings.TrimSpace(listenAddr))
+func parseListenAddr(listenAddr string) (listenTarget, error) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(listenAddr))
 	if err != nil {
-		return 0, fmt.Errorf("discovery: parsing listen address %q: %w", listenAddr, err)
+		return listenTarget{}, fmt.Errorf("discovery: parsing listen address %q: %w", listenAddr, err)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return 0, fmt.Errorf("discovery: listen address %q has no usable port", listenAddr)
+		return listenTarget{}, fmt.Errorf("discovery: listen address %q has no usable port", listenAddr)
 	}
-	return port, nil
+
+	target := listenTarget{
+		host: host,
+		port: port,
+	}
+
+	if host == "" {
+		target.kind = listenWildcard
+		return target, nil
+	}
+
+	if isLocalhostName(host) {
+		target.kind = listenUnreachable
+		return target, nil
+	}
+
+	if addr, err := netip.ParseAddr(host); err == nil {
+		// Unmap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1, ::ffff:0.0.0.0,
+		// ::ffff:192.168.1.50) so classification and the published record reflect
+		// the underlying IPv4 address rather than an IPv6 wrapper.
+		addr = addr.Unmap()
+		switch {
+		case addr.IsUnspecified():
+			target.kind = listenWildcard
+		case addr.IsLoopback() || !addr.IsGlobalUnicast():
+			// Loopback (127.0.0.0/8, ::1) is unreachable from other LAN hosts;
+			// link-local (169.254.0.0/16, fe80::/10) carries no zone in DNS
+			// A/AAAA records (same rule as selectIPs).
+			target.kind = listenUnreachable
+		default:
+			target.kind = listenSpecific
+			target.ip = net.IP(addr.AsSlice())
+		}
+		return target, nil
+	}
+
+	// Non-IP, non-localhost hostname (e.g. "media.lan:8080"). Avoid OS DNS
+	// resolution inside discovery; fall back to normal interface selection.
+	target.kind = listenWildcard
+	return target, nil
+}
+
+// isLocalhostName reports whether host is "localhost" or a subdomain of it
+// (RFC 6761 §6.3), ignoring case and an optional trailing DNS root dot.
+func isLocalhostName(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
 }
 
 // instanceName makes a display name safe to embed in a DNS-SD instance label.

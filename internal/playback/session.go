@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"context"
 	"errors"
 	"math"
 	"path/filepath"
@@ -254,8 +255,16 @@ type Manager struct {
 	audioRuntimes map[string]map[string]*hlsRuntime
 	audioBuilders map[string]func(streamID, outputDir string, seek transcode.SeekOffset) []string
 	// audioDurations is each demuxed session's per-audio-Stream length in seconds
-	// (CreateInput.AudioDurationsSec), sizing the rendition playlists.
+	// (CreateInput.AudioDurationsSec or lazily populated by audioProbers), sizing
+	// the rendition playlists.
 	audioDurations map[string]map[string]float64
+	// audioProbers holds each demuxed session's lazy per-Stream length prober
+	// (CreateInput.ProbeAudioDuration) and a session-scoped context so ending or
+	// reaping the session cancels any in-flight probe promptly.
+	audioProbers map[string]*audioProbeState
+	// audioProbing deduplicates concurrent EnsureAudioRuntime calls for the same
+	// (session, stream) while a lazy probe runs outside m.mu.
+	audioProbing map[string]map[string]chan struct{}
 	// audioStreams is each demuxed session's set of audio Stream ids (taken from the
 	// played File at Create), so a rendition request is validated without a catalog
 	// read. A session absent here exposes no renditions.
@@ -295,6 +304,14 @@ type Manager struct {
 	graceTimers  map[string]*time.Timer
 }
 
+// audioProbeState binds a session's lazy per-Stream length prober to a
+// session-scoped context canceled on End/Reap.
+type audioProbeState struct {
+	probe  func(ctx context.Context, streamID string) float64
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 // NewManager builds an empty session Manager with no HLS runtime — direct play
 // only (issue 07). directStream/transcode sessions need NewRemuxManager.
 func NewManager() *Manager {
@@ -304,6 +321,8 @@ func NewManager() *Manager {
 		audioRuntimes:  make(map[string]map[string]*hlsRuntime),
 		audioBuilders:  make(map[string]func(streamID, outputDir string, seek transcode.SeekOffset) []string),
 		audioDurations: make(map[string]map[string]float64),
+		audioProbers:   make(map[string]*audioProbeState),
+		audioProbing:   make(map[string]map[string]chan struct{}),
 		audioStreams:   make(map[string]map[string]bool),
 		now:            time.Now,
 		replaceGrace:   ReplaceGrace,
@@ -511,6 +530,13 @@ type CreateInput struct {
 	// segments ffmpeg never writes, and the player stalls on the 404. A Stream with no
 	// entry (probe failed, multi-part Edition) falls back to the session duration.
 	AudioDurationsSec map[string]float64
+	// ProbeAudioDuration, when non-nil, lazily probes ONE audio Stream's OWN length
+	// in seconds on the first EnsureAudioRuntime call for that Stream (when
+	// AudioDurationsSec has no entry for it). Returning <= 0 falls back cleanly to
+	// the session's container duration. Running it on demand per requested rendition
+	// keeps Negotiate free of multi-stream ffprobe I/O and avoids probing tracks the
+	// viewer never plays.
+	ProbeAudioDuration func(ctx context.Context, streamID string) float64
 	// MaxStreams is the User's concurrent-session ceiling for THIS create (ADR-0054
 	// §2), taken from their resolved Scope; 0 means uncapped. The Service passes it
 	// down rather than the Manager reading a User's ceiling itself, because the
@@ -752,6 +778,14 @@ func (m *Manager) CreateGoverned(in CreateInput, d Decision) (Session, error) {
 		if len(in.AudioDurationsSec) > 0 {
 			m.audioDurations[s.ID] = in.AudioDurationsSec
 		}
+		if in.ProbeAudioDuration != nil {
+			pctx, pcancel := context.WithCancel(context.Background())
+			m.audioProbers[s.ID] = &audioProbeState{
+				probe:  in.ProbeAudioDuration,
+				ctx:    pctx,
+				cancel: pcancel,
+			}
+		}
 	}
 	m.mu.Unlock()
 	// started fires HERE — the single common create path Create delegates to — so a
@@ -809,22 +843,101 @@ var ErrNoAudioRendition = errors.New("playback: no audio rendition for stream")
 // session (no builder registered) or streamID names no audio Stream of the played
 // File, so an arbitrary id can never spin up an ffmpeg job.
 func (m *Manager) EnsureAudioRuntime(sessionID, streamID string) (*hlsRuntime, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	build, ok := m.audioBuilders[sessionID]
-	if !ok || build == nil {
-		return nil, ErrNoAudioRendition
-	}
-	if !m.audioStreams[sessionID][streamID] {
-		return nil, ErrNoAudioRendition
-	}
-	if rt, ok := m.audioRuntimes[sessionID][streamID]; ok {
+	for {
+		m.mu.Lock()
+		build, ok := m.audioBuilders[sessionID]
+		if !ok || build == nil {
+			m.mu.Unlock()
+			return nil, ErrNoAudioRendition
+		}
+		if !m.audioStreams[sessionID][streamID] {
+			m.mu.Unlock()
+			return nil, ErrNoAudioRendition
+		}
+		if rt, ok := m.audioRuntimes[sessionID][streamID]; ok {
+			m.mu.Unlock()
+			return rt, nil
+		}
+		sess, ok := m.sessions[sessionID]
+		if !ok || sess.ScratchDir == "" {
+			m.mu.Unlock()
+			return nil, ErrNoAudioRendition
+		}
+		if wait := m.audioProbing[sessionID][streamID]; wait != nil {
+			m.mu.Unlock()
+			<-wait
+			continue
+		}
+		sec, hasDur := m.audioDurations[sessionID][streamID]
+		ps := m.audioProbers[sessionID]
+		if !hasDur && ps != nil {
+			done := make(chan struct{})
+			if m.audioProbing[sessionID] == nil {
+				m.audioProbing[sessionID] = make(map[string]chan struct{})
+			}
+			m.audioProbing[sessionID][streamID] = done
+			probe, pctx := ps.probe, ps.ctx
+			m.mu.Unlock()
+			return m.finishAudioProbe(sessionID, streamID, done, probe, pctx)
+		}
+		rt := m.newAudioRuntimeLocked(sessionID, streamID, sess, build, sec)
+		m.mu.Unlock()
 		return rt, nil
 	}
-	sess, ok := m.sessions[sessionID]
-	if !ok || sess.ScratchDir == "" {
+}
+
+// finishAudioProbe runs a single rendition's lazy length probe outside m.mu,
+// caches the result (including 0 on failure so it is not retried), and registers
+// the minted runtime if the session is still live. Always closes done after
+// releasing m.mu so concurrent callers unblock cleanly.
+func (m *Manager) finishAudioProbe(sessionID, streamID string, done chan struct{}, probe func(context.Context, string) float64, pctx context.Context) (*hlsRuntime, error) {
+	completed := false
+	defer func() {
+		if !completed {
+			m.mu.Lock()
+			if inflight := m.audioProbing[sessionID]; inflight != nil && inflight[streamID] == done {
+				delete(inflight, streamID)
+				if len(inflight) == 0 {
+					delete(m.audioProbing, sessionID)
+				}
+			}
+			m.mu.Unlock()
+		}
+		close(done)
+	}()
+
+	probed := probe(pctx, streamID)
+
+	m.mu.Lock()
+	if inflight := m.audioProbing[sessionID]; inflight != nil && inflight[streamID] == done {
+		delete(inflight, streamID)
+		if len(inflight) == 0 {
+			delete(m.audioProbing, sessionID)
+		}
+	}
+	completed = true
+	build, ok := m.audioBuilders[sessionID]
+	sess, sessOK := m.sessions[sessionID]
+	if !ok || build == nil || !sessOK || sess.ScratchDir == "" {
+		m.mu.Unlock()
 		return nil, ErrNoAudioRendition
 	}
+	if m.audioDurations[sessionID] == nil {
+		m.audioDurations[sessionID] = make(map[string]float64)
+	}
+	m.audioDurations[sessionID][streamID] = probed
+	if rt, ok := m.audioRuntimes[sessionID][streamID]; ok {
+		m.mu.Unlock()
+		return rt, nil
+	}
+	rt := m.newAudioRuntimeLocked(sessionID, streamID, sess, build, probed)
+	m.mu.Unlock()
+	return rt, nil
+}
+
+// newAudioRuntimeLocked constructs and registers the per-Stream rendition runtime.
+// Caller holds m.mu.
+func (m *Manager) newAudioRuntimeLocked(sessionID, streamID string, sess Session, build func(streamID, outputDir string, seek transcode.SeekOffset) []string, audioSec float64) *hlsRuntime {
 	scratch := sess.ScratchDir
 	// The rendition SYNTHESIZES a uniform playlist (ownsPlaylist) rather than serving
 	// ffmpeg's own: an audio transcode's segments are ~uniform SegmentSeconds (AAC
@@ -864,15 +977,15 @@ func (m *Manager) EnsureAudioRuntime(sessionID, streamID string) (*hlsRuntime, e
 	// container can outlast the audio (a subtitle or video tail), and a listed
 	// segment ffmpeg never writes 404s after the segment wait while the player
 	// retries it forever. The last EXTINF is the true remainder, as ffmpeg writes it.
-	if sec := m.audioDurations[sessionID][streamID]; sec > 0 {
-		rt.segmentCount = segmentCountFor(int64(math.Round(sec*1000)), transcode.SegmentSeconds)
-		rt.tailSeconds = sec - float64(rt.segmentCount-1)*float64(transcode.SegmentSeconds)
+	if audioSec > 0 {
+		rt.segmentCount = segmentCountFor(int64(math.Round(audioSec*1000)), transcode.SegmentSeconds)
+		rt.tailSeconds = audioSec - float64(rt.segmentCount-1)*float64(transcode.SegmentSeconds)
 	}
 	if m.audioRuntimes[sessionID] == nil {
 		m.audioRuntimes[sessionID] = make(map[string]*hlsRuntime)
 	}
 	m.audioRuntimes[sessionID][streamID] = rt
-	return rt, nil
+	return rt
 }
 
 // Get returns the Session by id and whether it exists. A session that has been
@@ -976,6 +1089,12 @@ func (m *Manager) End(id string) bool {
 	delete(m.audioRuntimes, id)
 	delete(m.audioBuilders, id)
 	delete(m.audioDurations, id)
+	var cancelProbe context.CancelFunc
+	if ps := m.audioProbers[id]; ps != nil {
+		cancelProbe = ps.cancel
+		delete(m.audioProbers, id)
+	}
+	delete(m.audioProbing, id)
 	delete(m.audioStreams, id)
 	// Free the transcode slot under the same lock that removed the session, so a
 	// previously-rejected transcode can take it immediately (ADR-0009). Only a
@@ -985,6 +1104,9 @@ func (m *Manager) End(id string) bool {
 		m.releaseTranscodeSlot()
 	}
 	m.mu.Unlock()
+	if cancelProbe != nil {
+		cancelProbe()
+	}
 	s.relayMarkers.stop()
 	// Tear down outside the lock: killing ffmpeg and removing scratch must not
 	// block other session operations. Kill the rendition jobs BEFORE the video
@@ -1172,6 +1294,7 @@ func (m *Manager) EndAll() int {
 func (m *Manager) endWhere(end func(Session) bool) int {
 	m.mu.Lock()
 	var dead []*hlsRuntime
+	var cancelProbes []context.CancelFunc
 	var ended []SessionEvent
 	n := 0
 	for id, s := range m.sessions {
@@ -1187,6 +1310,11 @@ func (m *Manager) endWhere(end func(Session) bool) int {
 			delete(m.audioRuntimes, id)
 			delete(m.audioBuilders, id)
 			delete(m.audioDurations, id)
+			if ps := m.audioProbers[id]; ps != nil {
+				cancelProbes = append(cancelProbes, ps.cancel)
+				delete(m.audioProbers, id)
+			}
+			delete(m.audioProbing, id)
 			delete(m.audioStreams, id)
 			if rt := m.runtimes[id]; rt != nil {
 				dead = append(dead, rt)
@@ -1209,6 +1337,9 @@ func (m *Manager) endWhere(end func(Session) bool) int {
 		}
 	}
 	m.mu.Unlock()
+	for _, cancel := range cancelProbes {
+		cancel()
+	}
 	// Tear down reaped remux jobs outside the lock.
 	for _, rt := range dead {
 		rt.teardown()

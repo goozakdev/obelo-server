@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/goozakdev/obelo-server/internal/access"
@@ -197,6 +197,11 @@ type Service struct {
 	// resolveScope answers what a User may see now, for Revalidate. Nil until
 	// SetScopeResolver.
 	resolveScope func(userID string) (access.Scope, error)
+	// probeAudioStreamEnd / audioProbeTimeout are test seams for the lazy
+	// per-rendition audio length probe; nil / <=0 use transcode.AudioStreamEnd
+	// and audioDurationProbeTimeout.
+	probeAudioStreamEnd func(ctx context.Context, path string, streamIndex int, containerSec float64) (float64, error)
+	audioProbeTimeout   time.Duration
 }
 
 // Governance holds the ADR-0009 governance knobs the Service applies: the global
@@ -613,7 +618,7 @@ func (s *Service) Negotiate(req Request) (Decision, Session, *Unsupported, *Serv
 		BuildHLSArgs:            hlsArgs,
 		BuildHLSArgsCPU:         cpuFallback,
 		BuildAudioRenditionArgs: audioRendition,
-		AudioDurationsSec:       s.probeAudioDurations(dec, audioRendition != nil),
+		ProbeAudioDuration:      s.audioDurationProber(dec, audioRendition != nil),
 		SegmentBoundaries:       boundaries,
 		MaxStreams:              req.Scope.MaxStreams,
 	}, dec)
@@ -1114,7 +1119,7 @@ func (s *Service) hlsArgsBuilders(profile DeviceProfile, constraints Constraints
 			build := func(outputDir string, seek transcode.SeekOffset) []string {
 				return transcode.RemuxArgs(transcode.RemuxJob{SourcePath: src, ConcatListPath: parts(outputDir), OutputDir: outputDir, Seek: seek, VideoOnly: true, VideoStreamIndex: videoIdx, FMP4: fmp4, SegmentTimes: segmentTimesFor(cutTimes, seek)})
 			}
-			return build, nil, s.audioRenditionBuilder(profile, constraints, dec.File, fmp4, parts)
+			return build, nil, s.audioRenditionBuilder(profile, constraints, dec.Edition, dec.File, fmp4, parts, false)
 		}
 		// Pin the negotiated audio Stream into the copied output on a multi-audio File
 		// (nil for single-audio → byte-for-byte the original copy-everything remux),
@@ -1147,17 +1152,24 @@ func (s *Service) hlsArgsBuilders(profile DeviceProfile, constraints Constraints
 		}
 		// transcodeArgsBuilder closes over a COPY of the plan with a chosen backend, so
 		// the hardware and CPU-fallback builders are independent — flipping one's Accel
-		// never mutates the other.
-		primary = transcodeArgsBuilder(plan, s.accel, planCuts, parts)
+		// never mutates the other. When plan.Parts is populated (heterogeneous multi-
+		// part Edition joined via the concat filtergraph), the concat-demuxer list is
+		// omitted and the job already runs on the CPU filter domain (no HW fallback).
+		useFilterConcat := len(plan.Parts) > 0
+		concatFn := parts
+		if useFilterConcat {
+			concatFn = nil
+		}
+		primary = transcodeArgsBuilder(plan, s.accel, planCuts, concatFn)
 		// Arm the per-session hardware→CPU fallback ONLY when the configured backend is
-		// genuinely hardware AND we are actually re-encoding the video; a video-COPY
-		// transcode (ADR-0024) runs no video encoder, so it has nothing to fall back
-		// from and stays ineligible.
-		if transcode.IsHardware(s.accel) && !plan.Video.Copy {
-			cpuFallback = transcodeArgsBuilder(plan, transcode.AccelCPU, nil, parts)
+		// genuinely hardware AND we are actually re-encoding the video on hardware; a
+		// video-COPY transcode (ADR-0024) or a CPU-pinned multi-input concat job has
+		// nothing to fall back from and stays ineligible.
+		if transcode.IsHardware(s.accel) && !plan.Video.Copy && !useFilterConcat {
+			cpuFallback = transcodeArgsBuilder(plan, transcode.AccelCPU, nil, concatFn)
 		}
 		if demuxed {
-			audioRendition = s.audioRenditionBuilder(profile, constraints, dec.File, fmp4, parts)
+			audioRendition = s.audioRenditionBuilder(profile, constraints, dec.Edition, dec.File, fmp4, parts, useFilterConcat)
 		}
 		return primary, cpuFallback, audioRendition
 	default:
@@ -1294,7 +1306,7 @@ func audioStreamCount(f store.File) int {
 // concatList mirrors the video variant's: an audio rendition of a MULTI-PART
 // Edition must span the same parts, or the audio would run out partway through the
 // video. Nil (or a "" result) leaves the single-File input unchanged.
-func (s *Service) audioRenditionBuilder(profile DeviceProfile, constraints Constraints, f store.File, fmp4 bool, concatList func(string) string) func(streamID, outputDir string, seek transcode.SeekOffset) []string {
+func (s *Service) audioRenditionBuilder(profile DeviceProfile, constraints Constraints, ed store.Edition, f store.File, fmp4 bool, concatList func(string) string, useFilterConcat bool) func(streamID, outputDir string, seek transcode.SeekOffset) []string {
 	src := f.Path
 	return func(streamID, outputDir string, seek transcode.SeekOffset) []string {
 		idx, _, found := audioRelIndex(f, streamID)
@@ -1308,7 +1320,6 @@ func (s *Service) audioRenditionBuilder(profile DeviceProfile, constraints Const
 		copyStream, maxChannels := planAudioRendition(profile, stream, f)
 		job := transcode.AudioRenditionJob{
 			SourcePath:       src,
-			ConcatListPath:   concatListPathOrEmpty(concatList, outputDir),
 			OutputDir:        outputDir,
 			AudioStreamIndex: idx,
 			Copy:             copyStream,
@@ -1317,6 +1328,12 @@ func (s *Service) audioRenditionBuilder(profile DeviceProfile, constraints Const
 			PlaylistName:     transcode.AudioRenditionPlaylist(streamID),
 			SegmentPattern:   transcode.AudioRenditionSegmentPattern(streamID),
 			Seek:             seek,
+		}
+		if useFilterConcat {
+			job.Parts = audioRenditionPartsFor(ed, f, stream, idx)
+			job.Copy = false
+		} else {
+			job.ConcatListPath = concatListPathOrEmpty(concatList, outputDir)
 		}
 		if fmp4 {
 			job.SegmentPattern = transcode.AudioRenditionSegmentPatternFMP4(streamID)
@@ -1383,6 +1400,13 @@ func audioStreamByID(f store.File, streamID string) (store.Stream, bool) {
 // falls back to ffmpeg's own playlist.
 const keyframeProbeTimeout = 15 * time.Second
 
+// audioDurationProbeTimeout bounds one on-demand audio-Stream length probe when a
+// demuxed rendition is first requested. Much shorter than keyframeProbeTimeout:
+// a probe failure falls back cleanly to the container duration (only a shorter
+// final audio tail can differ), so a slow network mount must never stall rendition
+// startup for 15 s.
+const audioDurationProbeTimeout = 3 * time.Second
+
 // probeEditionBoundaries returns the copy-mode HLS segment boundaries for the whole
 // Edition: for the ordinary single-File Edition simply that File's, and for a
 // MULTI-PART one every part's, each offset by the running start of its part so the
@@ -1444,42 +1468,57 @@ func joinPartBoundaries(perPart [][]float64, durations []float64) []float64 {
 	return out
 }
 
-// probeAudioDurations returns each audio Stream's own length in seconds (Stream id →
-// seconds) for a DEMUXED single-File session, so each rendition's playlist lists only
-// the segments ffmpeg will write (see CreateInput.AudioDurationsSec). Best-effort: a
-// Stream that fails to probe is left out and keeps the container-sized playlist. A
-// multi-part Edition is skipped — its renditions are cut from a concatenated input
-// whose timeline the single File's packets do not describe.
-func (s *Service) probeAudioDurations(dec Decision, demuxed bool) map[string]float64 {
+// audioDurationProber returns a lazy per-Stream length prober (streamID → seconds)
+// for a DEMUXED single-File session, or nil when probing does not apply. Probing
+// runs ON DEMAND when a rendition is first requested (Manager.EnsureAudioRuntime)
+// rather than eagerly for every audio Stream during Negotiate: a remux can carry
+// 10+ audio Streams of which playback touches only one, so probing all of them in
+// POST /titles/{id}/playback hammered slow mounts with concurrent ffprobe processes
+// and stalled negotiate (and step-down switches) for the full probe timeout.
+//
+// Best-effort: a Stream that fails or exceeds audioDurationProbeTimeout returns 0
+// and keeps the container-sized playlist. A multi-part Edition is skipped — its
+// renditions are cut from a concatenated input whose timeline the single File's
+// packets do not describe.
+func (s *Service) audioDurationProber(dec Decision, demuxed bool) func(ctx context.Context, streamID string) float64 {
 	if !demuxed || dec.File.Path == "" || dec.File.DurationMs <= 0 || len(dec.Edition.Parts()) > 1 {
 		return nil
 	}
-	// Concurrent, under ONE shared deadline: a slow mount costs the negotiation one
-	// timeout, not one per audio Stream.
-	ctx, cancel := context.WithTimeout(context.Background(), keyframeProbeTimeout)
-	defer cancel()
-	out := make(map[string]float64)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	indices := make(map[string]int)
 	for _, st := range dec.File.Streams {
-		if st.Kind != "audio" {
-			continue
+		if st.Kind == "audio" {
+			indices[st.ID] = st.Index
 		}
-		wg.Add(1)
-		go func(st store.Stream) {
-			defer wg.Done()
-			sec, err := transcode.AudioStreamEnd(ctx, "", dec.File.Path, st.Index, float64(dec.File.DurationMs)/1000)
-			if err != nil {
-				log.Printf("obelo: playback: audio length probe failed for %s stream %d: %v — sizing its rendition from the container", dec.File.Path, st.Index, err)
-				return
-			}
-			mu.Lock()
-			out[st.ID] = sec
-			mu.Unlock()
-		}(st)
 	}
-	wg.Wait()
-	return out
+	if len(indices) == 0 {
+		return nil
+	}
+	path := dec.File.Path
+	containerSec := float64(dec.File.DurationMs) / 1000
+	timeout := s.audioProbeTimeout
+	if timeout <= 0 {
+		timeout = audioDurationProbeTimeout
+	}
+	probe := s.probeAudioStreamEnd
+	if probe == nil {
+		probe = func(ctx context.Context, p string, idx int, cSec float64) (float64, error) {
+			return transcode.AudioStreamEnd(ctx, "", p, idx, cSec)
+		}
+	}
+	return func(ctx context.Context, streamID string) float64 {
+		idx, ok := indices[streamID]
+		if !ok {
+			return 0
+		}
+		pctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		sec, err := probe(pctx, path, idx, containerSec)
+		if err != nil {
+			log.Printf("obelo: playback: audio length probe failed for %s stream %d: %v — sizing its rendition from the container", path, idx, err)
+			return 0
+		}
+		return sec
+	}
 }
 
 // probeSegmentBoundaries returns the exact copy-mode HLS segment boundaries for a File
@@ -1521,6 +1560,10 @@ func planVideoFor(profile DeviceProfile, constraints Constraints, dec Decision) 
 	// decodable one that is copied even though the primary is not (selectable-video/02).
 	// For a single-video File the Stream and File attributes agree, so this is unchanged.
 	srcVideoCodec := firstNonEmpty(dec.VideoStream.Codec, f.VideoCodec)
+	srcWidth := dec.VideoStream.Width
+	if srcWidth == 0 {
+		srcWidth = f.Width
+	}
 	srcHeight := dec.VideoStream.Height
 	if srcHeight == 0 {
 		srcHeight = f.Height
@@ -1535,20 +1578,28 @@ func planVideoFor(profile DeviceProfile, constraints Constraints, dec Decision) 
 	// ceiling (we always output h264 when re-encoding). minPositive treats 0 as "no cap".
 	copyMaxHeight := minPositive(resolutionHeight(constraints.MaxResolution), resolutionHeight(srcSupport.MaxResolution))
 	reencodeMaxHeight := reencodeCapHeight(profile, constraints)
-	// A multi-part Edition is read through the concat demuxer, so a later part's track
-	// at the mapped index may differ from the one judged above. When any part fails the
-	// checks the video is ENCODED, never copied, and scaled to the User's ceiling and the
-	// profile's h264 cap: the scale filter runs on the joined stream, so it covers every
-	// part (it never upscales).
+	// A multi-part Edition whose parts are not all approved cannot copy video across
+	// parts: force an encode capped to the tighter of the client/ceiling cap and part
+	// 1's own height (so part 1 is never stretched toward the ceiling). When the parts
+	// cannot safely use the concat demuxer (differing layouts, codecs, or resolutions),
+	// also compute TargetWidth so the concat filtergraph normalizes every part to
+	// identical frames.
 	if !partsApproved(profile, constraints, dec) {
 		plan := transcode.PlanVideo(srcVideoCodec, srcHeight, f.Bitrate, false, copyMaxHeight, reencodeMaxHeight, constraints.MaxBitrate)
-		// Part 1's own height is a cap too: the hardware scale filters take a fixed
-		// height (-2:H) and would UPSCALE a shorter part 1 to the ceiling. Later parts
-		// follow part 1's size, as on the CPU path.
+		// Part 1's own height is a cap too so a shorter part 1 is never stretched
+		// toward the ceiling and later parts follow part 1's size.
 		plan.MaxHeight = minPositive(minPositive(reencodeMaxHeight, resolutionHeight(constraints.CeilingResolution)), srcHeight)
+		if !partsConcatDemuxerSafe(dec) {
+			plan.MaxHeight, plan.TargetWidth = concatTargetSize(srcWidth, srcHeight, plan.MaxHeight)
+		}
 		return plan
 	}
-	return transcode.PlanVideo(srcVideoCodec, srcHeight, f.Bitrate, clientSupportsSource, copyMaxHeight, reencodeMaxHeight, constraints.MaxBitrate)
+	plan := transcode.PlanVideo(srcVideoCodec, srcHeight, f.Bitrate, clientSupportsSource, copyMaxHeight, reencodeMaxHeight, constraints.MaxBitrate)
+	if !plan.Copy && !partsConcatDemuxerSafe(dec) {
+		h := minPositive(plan.MaxHeight, srcHeight)
+		plan.MaxHeight, plan.TargetWidth = concatTargetSize(srcWidth, srcHeight, h)
+	}
+	return plan
 }
 
 // reencodeCapHeight is the tallest picture a re-encode may produce for this client:
@@ -1622,13 +1673,18 @@ func transcodeJobPlan(profile DeviceProfile, constraints Constraints, dec Decisi
 			// source's own bitrate is never exceeded.
 			audio.MaxBitrate = audioEncodeTarget(constraints.MaxBitrate, ch, f.Bitrate)
 		}
-		return transcode.TranscodeJob{
+		job := transcode.TranscodeJob{
 			SourcePath:       f.Path,
 			AudioOnly:        true,
 			HasAudio:         true,
 			AudioStreamIndex: audioMapIndex(f, dec.AudioStream),
 			Audio:            audio,
 		}
+		if dec.Edition.IsMultiPart() && !partsConcatDemuxerSafe(dec) {
+			job.Parts = transcodePartsFor(profile, constraints, dec)
+			job.Audio.Copy = false
+		}
+		return job
 	}
 
 	video := planVideoFor(profile, constraints, dec)
@@ -1667,6 +1723,13 @@ func transcodeJobPlan(profile DeviceProfile, constraints Constraints, dec Decisi
 		// the single authority so the job, the session runtime, and the synthesized
 		// playlists always agree on the segment container.
 		FMP4: dec.UsesFMP4(),
+	}
+	// When a multi-part Edition cannot safely use the concat demuxer (differing stream
+	// layouts, mixed video/audio codecs, or differing resolutions across parts), feed
+	// each part as its own ffmpeg input and normalize+join via the concat filtergraph.
+	if !video.Copy && dec.Edition.IsMultiPart() && !partsConcatDemuxerSafe(dec) {
+		job.Parts = transcodePartsFor(profile, constraints, dec)
+		job.Audio.Copy = false
 	}
 	// Burn-in (subtitles/04): a selected image sub is overlaid onto the frames. The
 	// args builder forces a re-encode on the CPU backend for it, so the plan's copy
@@ -2317,4 +2380,142 @@ func concatListPathOrEmpty(concatList func(string) string, outputDir string) str
 		return ""
 	}
 	return concatList(outputDir)
+}
+
+// roundEven rounds a positive dimension to the nearest even integer >= 2 so
+// yuv420p scale/pad dimensions are always valid.
+func roundEven(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	r := ((n + 1) / 2) * 2
+	if r < 2 {
+		return 2
+	}
+	return r
+}
+
+// concatTargetSize derives the uniform (targetH, targetW) canvas for a multi-input
+// concat filtergraph from part 1's dimensions and the binding height cap. When part
+// 1's width is unknown (0), targetW stays 0 so the filter falls back to scale=-2:H.
+func concatTargetSize(srcW, srcH, maxH int) (targetH, targetW int) {
+	h := maxH
+	if h <= 0 {
+		h = srcH
+	}
+	if h <= 0 {
+		return 0, 0
+	}
+	targetH = roundEven(h)
+	if srcW > 0 && srcH > 0 {
+		if targetH == roundEven(srcH) {
+			targetW = roundEven(srcW)
+		} else {
+			targetW = roundEven(int(math.Round(float64(srcW) * float64(targetH) / float64(srcH))))
+		}
+	}
+	return targetH, targetW
+}
+
+// transcodePartsFor resolves each part of a multi-part Edition to its PartInput
+// (path, duration, and per-part relative video/audio stream indexes) for multi-input
+// concat-filtergraph transcoding. Part 1 uses the Decision's resolved streams; later
+// parts pick their own best matching video stream (defaultVideoStream) and audio
+// stream (matching part 1's audio by meaning/language, then preferred language,
+// default, or first).
+func transcodePartsFor(profile DeviceProfile, constraints Constraints, dec Decision) []transcode.PartInput {
+	parts := dec.Edition.Parts()
+	if len(parts) < 2 {
+		return nil
+	}
+	out := make([]transcode.PartInput, 0, len(parts))
+	for _, part := range parts {
+		vIdx := -1
+		if !dec.AudioOnly {
+			if part.ID == dec.File.ID && dec.VideoStream.ID != "" {
+				if idx, _, found := videoRelIndex(part, dec.VideoStream.ID); found {
+					vIdx = idx
+				}
+			}
+			if vIdx < 0 {
+				if vs, ok := defaultVideoStream(profile, constraints, part); ok {
+					if idx, _, found := videoRelIndex(part, vs.ID); found {
+						vIdx = idx
+					}
+				}
+			}
+			if vIdx < 0 {
+				vIdx = 0
+			}
+		}
+
+		aIdx := -1
+		if part.ID == dec.File.ID && dec.AudioStream.ID != "" {
+			if idx, _, found := audioRelIndex(part, dec.AudioStream.ID); found {
+				aIdx = idx
+			}
+		}
+		if aIdx < 0 && dec.AudioStream.ID != "" {
+			if matched, ok := resolveRememberedAudioStream(part.Streams, audioMemoryOf(dec.AudioStream)); ok {
+				if idx, _, found := audioRelIndex(part, matched.ID); found {
+					aIdx = idx
+				}
+			}
+		}
+		if aIdx < 0 {
+			if as, ok := pickAudioStream(part, constraints.PreferredAudioLang); ok {
+				if idx, _, found := audioRelIndex(part, as.ID); found {
+					aIdx = idx
+				}
+			} else if len(part.Streams) == 0 && (part.AudioCodec != "" || dec.AudioStream.ID != "" || dec.File.AudioCodec != "") {
+				aIdx = 0
+			}
+		}
+
+		out = append(out, transcode.PartInput{
+			Path:             part.Path,
+			DurationSeconds:  float64(part.DurationMs) / 1000,
+			VideoStreamIndex: vIdx,
+			AudioStreamIndex: aIdx,
+		})
+	}
+	return out
+}
+
+// audioRenditionPartsFor resolves each part of a multi-part Edition to its audio
+// stream index for one demuxed in-band audio rendition. Part 1 uses firstRelIdx;
+// later parts match part 1's stream by meaning (language/traits), falling back to
+// the same audio-relative ordinal when present.
+func audioRenditionPartsFor(ed store.Edition, first store.File, stream store.Stream, firstRelIdx int) []transcode.PartInput {
+	parts := ed.Parts()
+	if len(parts) < 2 {
+		return nil
+	}
+	mem := audioMemoryOf(stream)
+	out := make([]transcode.PartInput, 0, len(parts))
+	for _, part := range parts {
+		aIdx := -1
+		if part.ID == first.ID {
+			aIdx = firstRelIdx
+		} else if matched, ok := resolveRememberedAudioStream(part.Streams, mem); ok {
+			if idx, _, found := audioRelIndex(part, matched.ID); found {
+				aIdx = idx
+			}
+		} else if n := audioStreamCount(part); n > 0 {
+			if firstRelIdx >= 0 && firstRelIdx < n {
+				aIdx = firstRelIdx
+			} else {
+				aIdx = 0
+			}
+		} else if len(part.Streams) == 0 && part.AudioCodec != "" {
+			aIdx = 0
+		}
+		out = append(out, transcode.PartInput{
+			Path:             part.Path,
+			DurationSeconds:  float64(part.DurationMs) / 1000,
+			VideoStreamIndex: -1,
+			AudioStreamIndex: aIdx,
+		})
+	}
+	return out
 }

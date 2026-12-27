@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -15,6 +16,12 @@ import (
 
 	"github.com/goozakdev/obelo-server/internal/transcode"
 )
+
+// ErrJobFailed means the session's ffmpeg job exited abnormally (non-zero exit),
+// so the requested HLS artifact will never be produced. The api layer maps it to
+// an actionable 5xx response so the player surfaces a playback error promptly
+// instead of stalling on repeated 15s segment waits and 404s.
+var ErrJobFailed = errors.New("playback: transcode job failed")
 
 // hlsRuntime owns the on-demand HLS job for one directStream OR transcode
 // session: the ffmpeg Runner, the ffmpeg argument builder (remux's `-c copy` args
@@ -344,7 +351,6 @@ func (rt *hlsRuntime) startLocked(seek transcode.SeekOffset) error {
 		// mount) is visible in the server log instead of surfacing only as a silent HLS
 		// 404 when the playlist/segment never appears.
 		err := job.Wait()
-		close(done)
 		rt.mu.Lock()
 		// Superseded (a realign killed us and started a fresh job)? Then we are NOT
 		// the current job: don't mark it exited, and don't self-check — our playlist
@@ -356,6 +362,10 @@ func (rt *hlsRuntime) startLocked(seek transcode.SeekOffset) error {
 			rt.reencoding = false
 		}
 		rt.mu.Unlock()
+		// Close done AFTER publishing jobExited/jobExitErr under rt.mu so any waiter
+		// woken by <-done and then taking rt.mu is guaranteed to observe the final
+		// exit state (or the superseding job's fresh channel).
+		close(done)
 		if err != nil {
 			log.Printf("obelo: transcode: ffmpeg job for session %s failed: %v", sess, err)
 		} else if !superseded && seek.StartNumber == 0 {
@@ -367,6 +377,39 @@ func (rt *hlsRuntime) startLocked(seek transcode.SeekOffset) error {
 		}
 		exited <- err
 	}()
+	return nil
+}
+
+// jobWaitState is a consistent snapshot of the current job's lifecycle taken
+// under rt.mu by waiters (waitReadFile, gatedSegment) so they can bail out
+// immediately on abnormal exit, clean exit, or teardown, and wake via done when
+// a running job exits mid-wait.
+type jobWaitState struct {
+	torndown bool
+	exited   bool
+	exitErr  error
+	done     <-chan struct{}
+}
+
+func (rt *hlsRuntime) waitState() jobWaitState {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return jobWaitState{
+		torndown: rt.torndown,
+		exited:   rt.jobExited,
+		exitErr:  rt.jobExitErr,
+		done:     rt.jobDone,
+	}
+}
+
+// jobFailError returns an error wrapping ErrJobFailed if the current ffmpeg job
+// exited abnormally, or nil otherwise.
+func (rt *hlsRuntime) jobFailError() error {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.jobExited && rt.jobExitErr != nil {
+		return fmt.Errorf("%w: %w", ErrJobFailed, rt.jobExitErr)
+	}
 	return nil
 }
 
@@ -465,6 +508,18 @@ func (rt *hlsRuntime) realignIf(target int, needed func(start int) bool) error {
 	if rt.torndown {
 		return os.ErrClosed
 	}
+	if rt.jobExited && rt.jobExitErr != nil {
+		// Never relaunch a job that already failed abnormally — a repeat launch
+		// fails the same way and turns every segment request into a crash loop.
+		return fmt.Errorf("%w: %w", ErrJobFailed, rt.jobExitErr)
+	}
+	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil && target >= rt.startNumber {
+		// The current job already ran cleanly from startNumber to EOF: any segment
+		// at or past startNumber that is absent does not exist in the media, so
+		// relaunching at target would only seek past EOF. A backward seek
+		// (target < startNumber) still realigns.
+		return nil
+	}
 	if rt.job != nil && !needed(rt.startNumber) {
 		return nil
 	}
@@ -510,6 +565,15 @@ func (rt *hlsRuntime) gatedRealign(idx int, jump func(start, target int) bool) e
 	if rt.torndown {
 		rt.mu.Unlock()
 		return os.ErrClosed
+	}
+	if rt.jobExited && rt.jobExitErr != nil {
+		err := fmt.Errorf("%w: %w", ErrJobFailed, rt.jobExitErr)
+		rt.mu.Unlock()
+		return err
+	}
+	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil && idx >= rt.startNumber {
+		rt.mu.Unlock()
+		return nil
 	}
 	if rt.job != nil && !jump(rt.startNumber, idx) {
 		rt.mu.Unlock()
@@ -634,9 +698,12 @@ func (rt *hlsRuntime) synthesizesPlaylist() bool {
 // from slice 1.
 func (rt *hlsRuntime) playlist() ([]byte, error) {
 	if rt.synthesizesPlaylist() {
+		if err := rt.jobFailError(); err != nil {
+			return nil, err
+		}
 		return []byte(rt.synthPlaylist()), nil
 	}
-	return waitReadFile(rt.playlistPath(), hlsManifestTimeout)
+	return rt.waitReadFile(rt.playlistPath(), hlsManifestTimeout)
 }
 
 // synthPlaylist builds the server-owned VOD media playlist: segmentCount uniform
@@ -720,7 +787,7 @@ func (rt *hlsRuntime) segment(name string) ([]byte, error) {
 	// exactly once and then kills the whole presentation with a decode error (the
 	// nothing-ever-plays Safari bug on a slow-to-open source).
 	if rt.initSegment != "" && name == rt.initSegment {
-		return waitReadFile(path, hlsSegmentTimeout)
+		return rt.waitReadFile(path, hlsSegmentTimeout)
 	}
 
 	// Nothing past here reads the disk for a name that is not one of this runtime's
@@ -740,8 +807,10 @@ func (rt *hlsRuntime) segment(name string) ([]byte, error) {
 	}
 
 	// Fast path: the segment is already on disk (or appears within a short wait
-	// because the running job is producing it right now).
-	if b, err := waitReadFile(path, hlsSegmentSettleTimeout); err == nil {
+	// because the running job is producing it right now). If the job already failed
+	// or fails during the settle wait, rt.waitReadFile returns ErrJobFailed promptly
+	// so we do not realign/relaunch or wait the full segment timeout.
+	if b, err := rt.waitReadFile(path, hlsSegmentSettleTimeout); err == nil {
 		return b, nil
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -764,7 +833,7 @@ func (rt *hlsRuntime) segment(name string) ([]byte, error) {
 	}
 
 	// Wait the full segment window for the (possibly realigned) job to flush it.
-	return waitReadFile(path, hlsSegmentTimeout)
+	return rt.waitReadFile(path, hlsSegmentTimeout)
 }
 
 // segmentIndex parses a segment name to its zero-based index using this runtime's
@@ -821,24 +890,53 @@ func (rt *hlsRuntime) gatedSegment(name, path string) ([]byte, error) {
 		if err := rt.gatedRealign(idx, func(start, target int) bool {
 			return target < start || (target > start && !rt.nearFrontier(start, target, nameFmt))
 		}); err != nil {
+			if errors.Is(err, ErrJobFailed) {
+				// Job already failed: still serve if this segment is already complete on
+				// disk, otherwise fail fast with ErrJobFailed without waiting.
+				if !rt.gateSequential || fileExists(rt.segmentPath(fmt.Sprintf(nameFmt, idx+1))) {
+					if b, rerr := readFile(path); rerr == nil && len(b) > 0 {
+						return b, nil
+					}
+				}
+			}
 			return nil, err
 		}
 	}
 	if !rt.gateSequential {
 		// Atomic writes (the fMP4 hls muxer's temp_file): once the segment exists
 		// under its final name it is complete — just wait for it.
-		return waitReadFile(path, hlsSegmentTimeout)
+		return rt.waitReadFile(path, hlsSegmentTimeout)
 	}
 	next := rt.segmentPath(fmt.Sprintf(nameFmt, idx+1))
 	deadline := time.Now().Add(hlsSegmentTimeout)
 	for {
-		if rt.hasExited() || fileExists(next) {
-			return waitReadFile(path, hlsSegmentSettleTimeout)
+		if fileExists(next) {
+			return rt.waitReadFile(path, hlsSegmentSettleTimeout)
 		}
-		if time.Now().After(deadline) {
+		st := rt.waitState()
+		if st.torndown {
+			return nil, os.ErrClosed
+		}
+		if st.exited {
+			if st.exitErr != nil {
+				// Re-check next in case ffmpeg moved on right before failing.
+				if fileExists(next) {
+					return rt.waitReadFile(path, hlsSegmentSettleTimeout)
+				}
+				return nil, fmt.Errorf("%w: %w", ErrJobFailed, st.exitErr)
+			}
+			// Clean exit: this segment (e.g. the last one) has no successor to wait for.
+			return rt.waitReadFile(path, hlsSegmentSettleTimeout)
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			return nil, os.ErrNotExist
 		}
-		time.Sleep(hlsPollInterval)
+		wait := hlsPollInterval
+		if rem < wait {
+			wait = rem
+		}
+		sleepOrDone(st.done, wait)
 	}
 }
 
@@ -884,8 +982,14 @@ func (rt *hlsRuntime) nearFrontier(start, idx int, nameFmt string) bool {
 func (rt *hlsRuntime) shouldRealign(idx int) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.jobExited && rt.jobExitErr != nil {
+		return false
+	}
 	if idx < rt.startNumber {
 		return true
+	}
+	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil {
+		return false
 	}
 	return idx > rt.startNumber+realignLookahead
 }
@@ -1009,6 +1113,15 @@ var (
 // (isTransientReadErr) is retried the same way and, if it never clears, returned.
 // Any other error (e.g. a permission fault) returns immediately.
 func waitReadFile(path string, timeout time.Duration) ([]byte, error) {
+	var nilRT *hlsRuntime
+	return nilRT.waitReadFile(path, timeout)
+}
+
+// waitReadFile is the runtime-aware variant of waitReadFile: in addition to
+// polling until timeout, it monitors the runtime's current ffmpeg job so a wait
+// bails out promptly if the job fails abnormally (ErrJobFailed), exits cleanly
+// without producing the file (os.ErrNotExist), or is torn down (os.ErrClosed).
+func (rt *hlsRuntime) waitReadFile(path string, timeout time.Duration) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error = os.ErrNotExist
 	var transient int
@@ -1038,9 +1151,60 @@ func waitReadFile(path string, timeout time.Duration) ([]byte, error) {
 		} else {
 			return nil, err
 		}
-		if time.Now().After(deadline) {
+
+		var done <-chan struct{}
+		if rt != nil {
+			st := rt.waitState()
+			if st.torndown {
+				return nil, os.ErrClosed
+			}
+			if st.exited {
+				// Re-read once in case ffmpeg finished writing/renaming path right
+				// before exiting (between readFile above and waitState here).
+				if b, rerr := readFile(path); rerr == nil && len(b) > 0 {
+					if transient > 0 {
+						log.Printf("obelo: playback: read of %s succeeded after %d transient retries; last error: %v", filepath.Base(path), transient, lastTransient)
+					}
+					return b, nil
+				}
+				if st.exitErr != nil {
+					return nil, fmt.Errorf("%w: %w", ErrJobFailed, st.exitErr)
+				}
+				// Clean exit: ffmpeg will not create new files. Fail fast on NotExist,
+				// but keep retrying transient read errors (e.g. a scanner holding an
+				// existing file on Windows) until the deadline.
+				if os.IsNotExist(lastErr) {
+					return nil, lastErr
+				}
+			} else {
+				done = st.done
+			}
+		}
+
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			return nil, lastErr
 		}
-		time.Sleep(hlsPollInterval)
+		wait := hlsPollInterval
+		if rem < wait {
+			wait = rem
+		}
+		sleepOrDone(done, wait)
+	}
+}
+
+// sleepOrDone waits for wait or until done is closed, whichever comes first.
+func sleepOrDone(done <-chan struct{}, wait time.Duration) {
+	timer := time.NewTimer(wait)
+	if done == nil {
+		<-timer.C
+		return
+	}
+	select {
+	case <-done:
+		if !timer.Stop() {
+			<-timer.C
+		}
+	case <-timer.C:
 	}
 }

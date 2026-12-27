@@ -156,7 +156,16 @@ func PlanOnline(profile DeviceProfile, constraints Constraints, variants []plugi
 	if !found {
 		return OnlinePlan{}, refusal
 	}
-	return OnlinePlan{Variant: best, Transcode: true, MaxHeight: capHeight, MaxBitrate: constraints.MaxBitrate}, nil
+	// Clamp the encode height cap to the chosen variant's own stated height when
+	// both are known, so a shorter variant under a looser ceiling (e.g. a 1080p
+	// variant under a 2160p cap) never asks ffmpeg for a taller height. When the
+	// variant states no height (0), capHeight stands on its own and the scale
+	// filter's min(H,ih) guard still prevents upscaling.
+	maxHeight := capHeight
+	if maxHeight > 0 {
+		maxHeight = minPositive(maxHeight, resolutionHeight(best.Resolution))
+	}
+	return OnlinePlan{Variant: best, Transcode: true, MaxHeight: maxHeight, MaxBitrate: constraints.MaxBitrate}, nil
 }
 
 // OnlineServerBusy is the rejection an Online ffmpeg play gets at a full transcode

@@ -271,6 +271,11 @@ const (
 	// has no remux/transcode tier, so playback negotiation returns it (501-class).
 	// details carries { reason, detail } explaining the first blocking attribute.
 	codeTranscodeRequired = "TRANSCODE_REQUIRED"
+	// codeTranscodeFailed: the ffmpeg job backing an HLS session (video variant or
+	// demuxed audio rendition) exited abnormally, so the requested manifest/segment
+	// cannot be produced (503). Returned promptly so the player surfaces an error
+	// instead of stalling on repeated segment timeouts and 404s.
+	codeTranscodeFailed = "TRANSCODE_FAILED"
 	// codeServerBusy: a playback would require a transcode but the server is at its
 	// concurrent-transcode cap (ADR-0009), so it rejects rather than queues (503).
 	// details carries { retryable: true, suggestedMaxBitrate } so the client can

@@ -203,3 +203,30 @@ func TestOnlineArgsContinueAnEncodeFromAPosition(t *testing.T) {
 		t.Fatalf("restart does not append to the playlist: %v", args)
 	}
 }
+
+// TestOnlineArgsHardwareScaleFiltersGuardAgainstUpscaling verifies that an Online
+// encode on any hardware backend emits a min(H,ih) scale guard so an unprobed
+// remote variant shorter than MaxHeight is never upscaled.
+func TestOnlineArgsHardwareScaleFiltersGuardAgainstUpscaling(t *testing.T) {
+	for _, tc := range []struct {
+		accel  Accel
+		wantVF string
+	}{
+		{AccelVAAPI, "format=nv12,hwupload,scale_vaapi=-2:'min(1080,ih)'"},
+		{AccelQSV, "format=nv12,hwupload,scale_qsv=-2:'min(1080,ih)'"},
+		{AccelVideoToolbox, "scale_vt=-2:'min(1080,ih)'"},
+		{AccelNVENC, "scale_cuda=-2:'min(1080,ih)':format=nv12"},
+	} {
+		t.Run(string(tc.accel), func(t *testing.T) {
+			args := OnlineArgs(OnlineJob{
+				Inputs:    []string{"https://m.example/v.mp4"},
+				OutputDir: "/scratch/s1",
+				MaxHeight: 1080,
+				Accel:     tc.accel,
+			})
+			if !hasPairIn(args, "-vf", tc.wantVF) {
+				t.Errorf("OnlineArgs(%q) missing -vf %q; args: %v", tc.accel, tc.wantVF, args)
+			}
+		})
+	}
+}

@@ -227,20 +227,41 @@ var audioEndWindows = []float64{10, 300}
 // better, since muxers copy the container's value onto every Stream. containerSec
 // only locates the tail, so the reads are a few packets, not a demux of the file.
 func AudioStreamEnd(ctx context.Context, ffprobeBin, path string, streamIndex int, containerSec float64) (float64, error) {
-	first, _, err := audioPackets(ctx, ffprobeBin, path, streamIndex, "%+#1")
-	if err != nil {
-		return 0, err
-	}
-	// A negative first pts is the encoder's priming packet, which ffmpeg shifts to 0
-	// on output rather than counting it, so only a POSITIVE start offsets the length.
-	first = math.Max(first, 0)
+	first := 0.0
+	haveFirst := false
 	for _, w := range audioEndWindows {
 		from := math.Max(0, containerSec-w)
-		_, end, err := audioPackets(ctx, ffprobeBin, path, streamIndex, strconv.FormatFloat(from, 'f', 3, 64)+"%")
+		var interval string
+		combined := false
+		if !haveFirst {
+			if from == 0 {
+				interval = "0%"
+			} else {
+				// Combine the first-packet read and the tail seek into ONE ffprobe
+				// invocation so the container header is opened and probed only once.
+				interval = "%+#1," + strconv.FormatFloat(from, 'f', 3, 64) + "%"
+				combined = true
+			}
+		} else {
+			interval = strconv.FormatFloat(from, 'f', 3, 64) + "%"
+		}
+		f, end, count, err := audioPackets(ctx, ffprobeBin, path, streamIndex, interval)
 		if err != nil {
 			return 0, err
 		}
-		if end > first {
+		if !haveFirst {
+			if count == 0 {
+				return 0, errNoAudioPackets
+			}
+			// A negative first pts is the encoder's priming packet, which ffmpeg shifts to 0
+			// on output rather than counting it, so only a POSITIVE start offsets the length.
+			first = math.Max(f, 0)
+			haveFirst = true
+		}
+		// For a combined "%+#1,<from>%" read, count == 1 means only the leading packet
+		// was returned and the tail interval saw nothing (audio ended before `from`),
+		// so widen the window before concluding.
+		if (!combined || count > 1) && end > first {
 			return end - first, nil
 		}
 		if from == 0 {
@@ -250,9 +271,9 @@ func AudioStreamEnd(ctx context.Context, ffprobeBin, path string, streamIndex in
 	return 0, errNoAudioPackets
 }
 
-// audioPackets reads one -read_intervals window of a Stream's packets and returns
-// the first packet's pts and the latest pts+duration (both 0 when none were read).
-func audioPackets(ctx context.Context, ffprobeBin, path string, streamIndex int, interval string) (first, end float64, err error) {
+// audioPackets reads one -read_intervals specification of a Stream's packets and
+// returns the first packet's pts, the latest pts+duration, and the packet count.
+func audioPackets(ctx context.Context, ffprobeBin, path string, streamIndex int, interval string) (first, end float64, count int, err error) {
 	bin := ffprobeBin
 	if bin == "" {
 		bin = "ffprobe"
@@ -266,22 +287,22 @@ func audioPackets(ctx context.Context, ffprobeBin, path string, streamIndex int,
 		path,
 	).Output()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	seen := false
 	for _, line := range strings.Split(string(out), "\n") {
 		pts, dur, _ := strings.Cut(strings.TrimSpace(line), ",")
 		p, perr := strconv.ParseFloat(pts, 64)
 		if perr != nil {
 			continue
 		}
-		if !seen {
-			first, seen = p, true
+		if count == 0 {
+			first = p
 		}
+		count++
 		d, _ := strconv.ParseFloat(strings.TrimSuffix(dur, ","), 64) // absent → 0
 		end = math.Max(end, p+d)
 	}
-	return first, end, nil
+	return first, end, count, nil
 }
 
 // errNoAudioPackets signals the tail read returned no packet for the Stream, so the
