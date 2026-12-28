@@ -1,9 +1,12 @@
-# Pushing a v* tag builds the Obelo release binaries and attaches them to a GitHub
-# Release. workflow_dispatch builds the same archives as a workflow artifact and
-# publishes nothing. See docs/releasing.md.
+# Pushing a v* tag builds the Obelo release archives, native platform installers
+# (.deb, .rpm, Windows Inno Setup .exe, macOS .dmg), unified SHA256SUMS, attaches
+# them to a GitHub Release, and updates goozakdev/homebrew-tap.
+# workflow_dispatch runs the full build/package/checksum pipeline, uploads all
+# artifacts as a workflow artifact, and publishes nothing. See docs/releasing.md.
 #
-# Every secret below is optional: with none set the build still succeeds and
-# produces credential-free, unsigned-plugin binaries (ADR-0032, ADR-0069).
+# Every secret below is optional: with none set the pipeline still succeeds and
+# produces credential-free, unsigned binaries/DMG and skips the Homebrew tap
+# update (ADR-0032, ADR-0069).
 
 name: release
 
@@ -13,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # The CI gate (check.yml) must pass before anything is built or published.
@@ -21,9 +24,11 @@ jobs:
     uses: ./.github/workflows/check.yml
     secrets: inherit
 
-  release:
+  build-archives:
     needs: check
     runs-on: ubuntu-latest
+    outputs:
+      release_version: ${{ steps.version.outputs.release_version }}
     env:
       # rcodesign 0.29.0, x86_64 Linux musl build, from
       # github.com/indygreg/apple-platform-rs releases. Pinned by sha256.
@@ -75,18 +80,23 @@ jobs:
         working-directory: web
 
       # The tag with its leading v stripped; a manual run is labelled 0.0.0-dev.
-      - name: Version
+      - id: version
+        name: Version
         run: |
+          set -eu
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            version="${GITHUB_REF_NAME#v}"
           else
-            echo "RELEASE_VERSION=0.0.0-dev" >> "$GITHUB_ENV"
+            version="0.0.0-dev"
           fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "release_version=$version" >> "$GITHUB_OUTPUT"
 
       # Only needed when the Apple secrets are set; scripts/sign-darwin.sh fails if they
       # are set and this is missing.
       - name: rcodesign
         run: |
+          set -eu
           curl -fsSL -o rcodesign.tar.gz "$CODESIGN_TOOL_URL"
           echo "$CODESIGN_TOOL_SHA256  rcodesign.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/rcodesign"
@@ -97,12 +107,14 @@ jobs:
 
       - name: ffmpeg (Windows bundle)
         run: |
+          set -eu
           curl -fsSL -o "$RUNNER_TEMP/ffmpeg-win.zip" "$FFMPEG_WIN_URL"
           echo "$FFMPEG_WIN_SHA256  $RUNNER_TEMP/ffmpeg-win.zip" | sha256sum -c -
           echo "PACKAGE_FFMPEG_ZIP=$RUNNER_TEMP/ffmpeg-win.zip" >> "$GITHUB_ENV"
 
       - name: ffmpeg (macOS bundle)
         run: |
+          set -eu
           d="$RUNNER_TEMP/ffmpeg-mac"
           mkdir -p "$d"
           cd "$d"
@@ -127,20 +139,363 @@ jobs:
             scripts/package-release.sh "$RELEASE_VERSION" "${target%/*}" "${target#*/}" dist
             export PACKAGE_SKIP_PREBUILD=1
           done
+          ls -la dist
+
+      - name: Upload archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: archives
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  package-linux:
+    needs: build-archives
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+      # nfpm 2.49.2, x86_64 Linux build, from github.com/goreleaser/nfpm releases.
+      # Pinned by sha256 (verified against goreleaser/nfpm checksums.txt).
+      NFPM_URL: https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Linux archives
+        uses: actions/download-artifact@v4
+        with:
+          name: archives
+          pattern: "obelo_*_linux_*.tar.gz"
+          path: archives
+
+      - name: Install nfpm
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" "$NFPM_URL"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/nfpm"
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$HOME/nfpm"
+          bin=$(find "$HOME/nfpm" -name nfpm -type f | head -n 1)
+          test -x "$bin"
+          echo "NFPM=$bin" >> "$GITHUB_ENV"
+          "$bin" --version
+
+      - name: Package .deb and .rpm
+        run: |
+          set -eu
+          for arch in amd64 arm64; do
+            extract_dir="$RUNNER_TEMP/extract-linux-$arch"
+            rm -rf "$extract_dir"
+            mkdir -p "$extract_dir"
+            tar -xzf "archives/obelo_${RELEASE_VERSION}_linux_${arch}.tar.gz" -C "$extract_dir"
+            bin="$extract_dir/obelo_${RELEASE_VERSION}_linux_${arch}/obelo"
+            test -x "$bin"
+            scripts/package-linux-pkgs.sh "$RELEASE_VERSION" "$arch" "$bin" dist-linux
+          done
+          ls -la dist-linux
+
+      - name: Verify Linux packages and packaging scripts
+        run: |
+          set -eu
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck -s sh \
+            scripts/install.sh \
+            scripts/package-linux-pkgs.sh \
+            packaging/linux/scripts/*.sh
+
+          scripts/test-install-sh.sh
+          scripts/test-homebrew-formula.sh
+
+          for arch in amd64 arm64; do
+            deb="dist-linux/obelo_${RELEASE_VERSION}_linux_${arch}.deb"
+            rpm="dist-linux/obelo_${RELEASE_VERSION}_linux_${arch}.rpm"
+            test -s "$deb"
+            test -s "$rpm"
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+            dpkg-deb --field "$deb" Depends | grep -Fq "ffmpeg"
+            dpkg-deb --contents "$deb" | grep -Eq '(^|[[:space:]])(\./|/)?usr/bin/obelo$'
+            dpkg-deb --contents "$deb" | grep -Eq '(^|[[:space:]])(\./|/)?etc/systemd/system/obelo\.service$'
+            dpkg-deb --contents "$deb" | grep -Eq '(^|[[:space:]])(\./|/)?etc/obelo/obelo\.env$'
+            if command -v rpm >/dev/null 2>&1; then
+              rpm -qp --requires "$rpm"
+              rpm -qp -l "$rpm"
+            fi
+          done
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist-linux/*.deb
+            dist-linux/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+  package-windows:
+    needs: build-archives
+    runs-on: windows-latest
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+    steps:
+      # windows-latest ships Git with core.autocrlf=true; keep LF line endings
+      # consistent with windows.yml before checking out repository scripts.
+      - name: Check out with LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Windows archive
+        uses: actions/download-artifact@v4
+        with:
+          name: archives
+          pattern: "obelo_*_windows_amd64.zip"
+          path: archives
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          $defaultIscc = Join-Path (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6") "ISCC.exe"
+          if (-not $iscc -and -not (Test-Path -LiteralPath $defaultIscc -PathType Leaf)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Package Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = Join-Path "archives" "obelo_$($env:RELEASE_VERSION)_windows_amd64.zip"
+          & scripts\package-windows-installer.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -ArchivePath $archive `
+            -OutDir "dist-windows"
+          Get-ChildItem dist-windows
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist-windows/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  package-macos:
+    needs: build-archives
+    runs-on: macos-15
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+      OBELO_APPLE_P12_BASE64: ${{ secrets.OBELO_APPLE_P12_BASE64 }}
+      OBELO_APPLE_P12_PASSWORD: ${{ secrets.OBELO_APPLE_P12_PASSWORD }}
+      OBELO_APPLE_API_KEY_P8_BASE64: ${{ secrets.OBELO_APPLE_API_KEY_P8_BASE64 }}
+      OBELO_APPLE_API_KEY_ID: ${{ secrets.OBELO_APPLE_API_KEY_ID }}
+      OBELO_APPLE_API_ISSUER_ID: ${{ secrets.OBELO_APPLE_API_ISSUER_ID }}
+      # Headless macOS runners have no interactive Finder session, so create-dmg's
+      # AppleScript window-layout step can hang or fail with error -1743. Skipping
+      # only that AppleScript pass still builds the volume, /Applications drop-link,
+      # and compressed .dmg reliably.
+      OBELO_CREATE_DMG_SKIP_JENKINS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download macOS archive
+        uses: actions/download-artifact@v4
+        with:
+          name: archives
+          pattern: "obelo_*_darwin_arm64.tar.gz"
+          path: archives
+
+      - name: Test Swift menu bar wrapper
+        working-directory: packaging/macos/ObeloServerApp
+        run: swift test
+
+      - name: Install create-dmg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install create-dmg
+
+      - name: Package macOS .dmg
+        run: |
+          set -eu
+          scripts/package-macos-dmg.sh \
+            "$RELEASE_VERSION" \
+            "archives/obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz" \
+            dist-macos
+          ls -la dist-macos
+
+      - name: Upload macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: dist-macos/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build-archives, package-linux, package-windows, package-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      darwin_arm64_sha256: ${{ steps.checksums.outputs.darwin_arm64_sha256 }}
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          name: archives
+          path: dist
+
+      - name: Download Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+
+      - name: Download macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-installer
+          path: dist
+
+      - id: checksums
+        name: Generate and verify SHA256SUMS
+        run: |
+          set -euo pipefail
           cd dist
-          sha256sum ./*.tar.gz ./*.zip | sed 's# \./# #' > SHA256SUMS
+
+          expected_files=(
+            "obelo_${RELEASE_VERSION}_darwin_arm64.dmg"
+            "obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz"
+            "obelo_${RELEASE_VERSION}_linux_amd64.deb"
+            "obelo_${RELEASE_VERSION}_linux_amd64.rpm"
+            "obelo_${RELEASE_VERSION}_linux_amd64.tar.gz"
+            "obelo_${RELEASE_VERSION}_linux_arm64.deb"
+            "obelo_${RELEASE_VERSION}_linux_arm64.rpm"
+            "obelo_${RELEASE_VERSION}_linux_arm64.tar.gz"
+            "obelo_${RELEASE_VERSION}_windows_amd64.zip"
+            "obelo_${RELEASE_VERSION}_windows_amd64_setup.exe"
+          )
+          for f in "${expected_files[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "ERROR: missing or empty release artifact: dist/$f" >&2
+              exit 1
+            fi
+          done
+
+          mapfile -t sorted_files < <(printf '%s\n' *.tar.gz *.zip *.exe *.dmg *.deb *.rpm | LC_ALL=C sort)
+          sha256sum "${sorted_files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+          darwin_tarball="obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz"
+          darwin_sha256=$(awk -v target="$darwin_tarball" '$2 == target { print $1; exit }' SHA256SUMS)
+          if [ -z "$darwin_sha256" ]; then
+            echo "ERROR: could not extract SHA256 for $darwin_tarball from SHA256SUMS" >&2
+            exit 1
+          fi
+          echo "darwin_arm64_sha256=$darwin_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release artifacts
         if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
         with:
-          name: release-archives
+          name: release-artifacts
           path: dist/*
+          if-no-files-found: error
 
       - name: Publish release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
-            --generate-notes --verify-tag
+          set -eu
+          gh release create "$GITHUB_REF_NAME" \
+            dist/*.tar.gz \
+            dist/*.zip \
+            dist/*.exe \
+            dist/*.dmg \
+            dist/*.deb \
+            dist/*.rpm \
+            dist/SHA256SUMS \
+            --generate-notes \
+            --verify-tag
+
+  update-homebrew-tap:
+    needs: [build-archives, publish]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+      DARWIN_ARM64_SHA256: ${{ needs.publish.outputs.darwin_arm64_sha256 }}
+    steps:
+      - id: token-check
+        name: Check Homebrew tap token
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not set; skipping goozakdev/homebrew-tap update"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout obelo-server
+        if: steps.token-check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Checkout homebrew-tap
+        if: steps.token-check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: goozakdev/homebrew-tap
+          path: homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Render and verify Homebrew formula
+        if: steps.token-check.outputs.enabled == 'true'
+        run: |
+          set -eu
+          scripts/render-homebrew-formula.sh \
+            "$RELEASE_VERSION" \
+            "$DARWIN_ARM64_SHA256" \
+            homebrew-tap/Formula/obelo.rb
+          ruby -wc homebrew-tap/Formula/obelo.rb
+
+      - name: Commit and push formula update
+        if: steps.token-check.outputs.enabled == 'true'
+        working-directory: homebrew-tap
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/obelo.rb
+          if git diff --cached --quiet; then
+            echo "Formula/obelo.rb is already up to date for v${RELEASE_VERSION}; nothing to commit."
+            exit 0
+          fi
+          git commit -m "obelo ${RELEASE_VERSION}"
+          git push

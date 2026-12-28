@@ -61,16 +61,149 @@ See [`CONTEXT.md`](./CONTEXT.md) for the full domain glossary and
 
 ## Requirements
 
-- **`ffmpeg`** (with `ffprobe`) on the server's `PATH` — used for probing files
-  and for transcoding. This is the only runtime dependency.
+- **`ffmpeg`** (with `ffprobe`) — used for probing files and for transcoding.
+  This is the only runtime dependency: Docker, the Windows installer/zip, and
+  the macOS `.dmg`/tarball bundle it; Homebrew and the Linux `.deb`/`.rpm`
+  packages pull it automatically; `install.sh`, bare Linux archives, and source
+  builds expect `ffmpeg` and `ffprobe` on `PATH`.
 - A folder (or folders) of media, and a browser to reach the web app.
 
-That's it for running the prebuilt Docker image. To **build from source** you
-additionally need **Go 1.25+** and **Node.js 22+**.
+To **build from source** you additionally need **Go 1.25+** and **Node.js 22+**.
 
 ---
 
-## Quick start with Docker (recommended)
+## Install
+
+Prebuilt native installers, OS packages, and standalone archives are published
+for every release on
+[GitHub Releases](https://github.com/goozakdev/obelo-server/releases/latest).
+Docker remains equally supported — see
+[Quick start with Docker](#quick-start-with-docker) below.
+
+### Windows (x86-64)
+
+Download **`obelo_<version>_windows_amd64_setup.exe`** from
+[GitHub Releases](https://github.com/goozakdev/obelo-server/releases/latest)
+(Windows 10+, x86-64; `ffmpeg.exe` and `ffprobe.exe` are bundled) and run the
+wizard. Choose between two modes:
+
+- **Basic Install (Default — System Tray App).** Runs Obelo inside your desktop
+  session with a system tray icon (**Open Obelo**, **Open Data/Logs Folder**,
+  **Start at Login**, **Restart Server**, and **Quit**). Because it runs as your
+  Windows user, mapped network drives (`Z:\Media`) and saved share credentials
+  work without extra setup.
+- **Advanced Install (Windows Service).** Registers and starts Obelo natively as
+  the `obelo` Windows Service (`Obelo Server`), so it runs headless at boot even
+  before anyone signs in. Manage it from `services.msc` or an elevated prompt
+  (`sc start obelo`, `sc stop obelo`, `sc query obelo`).
+  > **Network shares in Service mode:** Windows Services run in Session 0 and
+  > cannot see mapped drive letters (`Z:\`). Always configure network libraries
+  > using full UNC paths (`\\server\share\Media`) and make sure the service
+  > logon account has read permission on the share.
+
+Windows binaries are not Authenticode-signed yet, so Windows SmartScreen warns
+on first run (choose **More info → Run anyway**). Re-running a newer installer
+upgrades in place while keeping your install mode, data directory, and
+`obelo.env`; uninstalling never deletes your data directory or configuration.
+Silent/unattended flags and firewall details live in
+[`packaging/windows/README.md`](./packaging/windows/README.md).
+
+### macOS (Apple Silicon)
+
+- **Option A — Menu Bar App (`.dmg`).** Download
+  **`obelo_<version>_darwin_arm64.dmg`** from
+  [GitHub Releases](https://github.com/goozakdev/obelo-server/releases/latest)
+  (signed, notarized, and stapled for offline first launch; `ffmpeg` and
+  `ffprobe` are bundled). Drag **Obelo Server.app** to `/Applications` and open
+  it. Obelo runs from the menu bar with **Open Obelo**, **Open Logs**,
+  **Open Data Folder**, **Start at Login** (macOS 13+ `SMAppService`),
+  **Restart Server**, and **Quit Obelo**. See
+  [`packaging/macos/README.md`](./packaging/macos/README.md).
+- **Option B — Homebrew (`brew services`).**
+  ```sh
+  brew install goozakdev/tap/obelo
+  brew services start obelo
+  ```
+  Automatically installs Homebrew's `ffmpeg` and configures a `launchd` service.
+  Use `brew services restart obelo` after editing `obelo.env`,
+  `brew services stop obelo` to stop it, and
+  `brew update && brew upgrade obelo && brew services restart obelo` to upgrade.
+  See [`packaging/homebrew/README.md`](./packaging/homebrew/README.md).
+
+### Linux (x86-64 & arm64)
+
+- **Option A — `.deb` / `.rpm` packages.** Download the package for your
+  architecture (`amd64` or `arm64`) from
+  [GitHub Releases](https://github.com/goozakdev/obelo-server/releases/latest)
+  and install it with your package manager:
+  ```sh
+  # Debian / Ubuntu
+  sudo apt install ./obelo_<version>_linux_<arch>.deb
+
+  # Fedora / RHEL
+  sudo dnf install ./obelo_<version>_linux_<arch>.rpm
+  ```
+  The package declares the `ffmpeg` (`.deb`) or `(ffmpeg or ffmpeg-free)`
+  (`.rpm`) dependency, creates an unprivileged `obelo` system user (adding it to
+  the `render` and `video` groups when present so VAAPI/QSV hardware transcoding
+  works out of the box), installs `/etc/obelo/obelo.env` without overwriting
+  existing edits on upgrade, and enables and starts
+  `/etc/systemd/system/obelo.service`. Inspect the service with
+  `systemctl status obelo` and `journalctl -u obelo -f`.
+- **Option B — One-line installer (`install.sh`).** For Arch, Alpine, and other
+  Linux distributions:
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/goozakdev/obelo-server/main/scripts/install.sh | sudo sh
+  ```
+  Detects `amd64`/`arm64`, verifies the archive's SHA-256 against `SHA256SUMS`,
+  installs `/usr/local/bin/obelo`, and configures systemd or OpenRC (Alpine)
+  when run as root. Pass `--version vX.Y.Z` to pin a release, `--no-service` to
+  install the binary only, or `--uninstall` to remove the service and binary
+  while keeping `/var/lib/obelo` and `/etc/obelo` intact. Make sure `ffmpeg` is
+  installed via your distribution's package manager (e.g.
+  `sudo pacman -S ffmpeg` on Arch or `sudo apk add ffmpeg` on Alpine).
+
+### Raw archives & Docker
+
+Standalone archives (`obelo_<version>_<os>_<arch>.tar.gz` and
+`obelo_<version>_windows_amd64.zip`) alongside a unified `SHA256SUMS` are
+published on every
+[GitHub Release](https://github.com/goozakdev/obelo-server/releases/latest) if
+you prefer to supervise the binary yourself. For container deployments, use the
+[Docker quick start](#quick-start-with-docker) right below.
+
+### Data, logs, and configuration (`obelo.env`)
+
+Each native install mode uses a dedicated data directory, log location, and
+`obelo.env` file so multiple installs never cross-read each other's state:
+
+| Install mode | Data directory | Logs | Configuration (`obelo.env`) |
+| --- | --- | --- | --- |
+| Windows Basic (Tray) | `%LOCALAPPDATA%\Obelo\data` | `%LOCALAPPDATA%\Obelo\logs\obelo.log` | `%LOCALAPPDATA%\Obelo\obelo.env` |
+| Windows Service (Advanced) | `%ProgramData%\Obelo\data` | `%ProgramData%\Obelo\logs\obelo.log` | `%ProgramData%\Obelo\obelo.env` |
+| macOS (`.app`) | `~/Library/Application Support/Obelo/data` | `~/Library/Logs/Obelo/obelo.log` | `~/Library/Application Support/Obelo/obelo.env` |
+| macOS (Homebrew) | `$(brew --prefix)/var/obelo` | `$(brew --prefix)/var/log/obelo.log` | `$(brew --prefix)/etc/obelo/obelo.env` |
+| Linux (`.deb` / `.rpm` / `install.sh`) | `/var/lib/obelo` | `journalctl -u obelo` (systemd) or `/var/log/obelo.log` (OpenRC) | `/etc/obelo/obelo.env` |
+
+To change a setting — for example, moving Obelo to port `9000` — uncomment or
+add the variable in `obelo.env`:
+
+```sh
+OBELO_LISTEN_ADDR=:9000
+```
+
+Then restart Obelo (via **Restart Server** in the tray/menu bar,
+`brew services restart obelo`, `sudo systemctl restart obelo`,
+`rc-service obelo restart`, or `sc stop obelo && sc start obelo`).
+
+Explicit process environment variables always override `obelo.env`, and
+`obelo.env` overrides built-in defaults. The `obelo` binary only reads an env
+file when `OBELO_ENV_FILE` is set — every native launcher and service sets it
+explicitly, leaving Docker and bare CLI runs unaffected.
+
+---
+
+## Quick start with Docker
 
 Build the image (the build context is the repository root, not the `docker/`
 directory):
@@ -224,7 +357,9 @@ obelo: no users yet — first-Admin claim token: <token>
 obelo: complete setup in the browser from the local network; the claim token is needed only from outside it
 ```
 
-With Docker, read the token from `docker logs <container>`.
+With Docker, read the token from `docker logs <container>`; on native installs,
+check `journalctl -u obelo` or the platform log file listed in
+[Data, logs, and configuration](#data-logs-and-configuration-obeloenv).
 
 After logging in: create your libraries (point them at your mounted media
 folders), pick a media kind for each, trigger a scan, and — if you want artwork
@@ -234,7 +369,10 @@ and descriptions — turn on enrichment and grant consent.
 
 ## Configuration
 
-All configuration is via `OBELO_*` environment variables. Common ones:
+All configuration is via `OBELO_*` environment variables (passed directly in
+Docker/CLI runs, or set in
+[`obelo.env`](#data-logs-and-configuration-obeloenv) on native installs). Common
+ones:
 
 | Variable                             | Default   | Purpose                                                        |
 | ------------------------------------ | --------- | -------------------------------------------------------------- |
@@ -437,10 +575,12 @@ sources.
 ## Project layout
 
 ```
-cmd/obelo/        server entry point
+cmd/obelo/           server entry point
+cmd/obelo-tray/      Windows system tray supervisor
 internal/            the modular monolith (scanner, enrichment, playback, api, …)
 web/                 React + TypeScript SPA (embedded into the binary)
 docker/              multi-stage Dockerfile + docker notes
+packaging/           native installer & service definitions (Linux, macOS, Windows, Homebrew)
 docs/adr/            architectural decision records
 docs/plugins/        how to write a plugin for this server
 CONTEXT.md           domain glossary (the project's ubiquitous language)

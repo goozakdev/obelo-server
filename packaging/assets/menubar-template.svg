@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18">
+  <!--
+    Obelo macOS NSStatusBar menu bar template icon.
+
+    Monochrome #000000 disc (16pt diameter centered in an 18pt canvas for 1pt
+    optical padding) with a transparent play triangle cutout defined as a single
+    evenodd compound path (no SVG mask) for consistent rendering across every
+    SVG rasterizer. AppKit automatically tints the opaque pixels for light and
+    dark menu bars when loaded as a template image (isTemplate = true).
+  -->
+  <path fill="#000000" fill-rule="evenodd" d="M 9 1 A 8 8 0 1 0 9 17 A 8 8 0 1 0 9 1 Z M 6.75 5 L 13 9 L 6.75 13 Z"/>
+</svg>

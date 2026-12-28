@@ -86,6 +86,61 @@ jobs:
       - name: go build
         run: go build ./...
 
+      - name: Build Windows GUI tray with COFF resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sysoPath = "cmd\obelo-tray\rsrc_windows_amd64.syso"
+          $trayExe = Join-Path $env:RUNNER_TEMP "obelo-tray.exe"
+          try {
+            & go run ./cmd/obelo-tray/genrsrc --version 0.0.0-dev --arch amd64 --out $sysoPath
+            if ($LASTEXITCODE -ne 0) { throw "genrsrc failed with exit code $LASTEXITCODE" }
+            $env:CGO_ENABLED = "0"
+            & go build -ldflags "-H=windowsgui" -o $trayExe ./cmd/obelo-tray
+            if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/obelo-tray failed with exit code $LASTEXITCODE" }
+            if (-not (Test-Path -LiteralPath $trayExe -PathType Leaf) -or (Get-Item -LiteralPath $trayExe).Length -le 0) {
+              throw "Expected non-empty $trayExe"
+            }
+          } finally {
+            Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $sysoPath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $trayExe -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Validate Windows installer script (PowerShell AST)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tokens = $null
+          $parseErrors = $null
+          $ps1Path = (Resolve-Path "scripts\package-windows-installer.ps1").Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($ps1Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors -and $parseErrors.Count -gt 0) {
+            foreach ($e in $parseErrors) {
+              Write-Error ("PS parse error at line {0}: {1}" -f $e.Extent.StartLineNumber, $e.Message)
+            }
+            exit 1
+          }
+          Write-Host "OK: pwsh AST parser succeeded on scripts/package-windows-installer.ps1."
+
+      - name: Validate Windows installer metadata and config
+        shell: bash
+        run: |
+          set -eu
+          shim_dir="$RUNNER_TEMP/win-installer-test-bin"
+          mkdir -p "$shim_dir"
+          if ! python3 --version >/dev/null 2>&1 && command -v python >/dev/null 2>&1; then
+            printf '#!/bin/sh\nexec python "$@"\n' > "$shim_dir/python3"
+            chmod +x "$shim_dir/python3"
+          fi
+          # Live pwsh AST parsing already ran above with native Windows paths;
+          # hide pwsh here so Git Bash's POSIX $repo_root is not passed into a pwsh string.
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh_dir=$(dirname "$(command -v pwsh)")
+            PATH=$(printf '%s\n' "$PATH" | awk -v RS=: -v ORS=: -v rm="$pwsh_dir" '$0 != rm && $0 != ""' | sed 's/:$//')
+          fi
+          PATH="$shim_dir:$PATH" sh scripts/test-windows-installer.sh
+
       # The package list is `make -s -n test-go`'s. -count=1 so nothing is a cached PASS.
       - name: go test
         run: go test -count=1 -timeout 60m ./... ./pluginapi/... ./pluginsdk/... ./plugins/anidb/... ./plugins/fanarttv/... ./plugins/musicbrainz/... ./plugins/oidc/... ./plugins/omdb/... ./plugins/opensubtitles/... ./plugins/theaudiodb/... ./plugins/thetvdb/... ./plugins/tmdb/...

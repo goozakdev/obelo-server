@@ -12,3 +12,13 @@ Self-hosted adoption is gated by install friction; one container that runs ident
 ## Consequences
 - FFmpeg is bundled in the image (reinforces [ADR-0003](./0003-three-tier-playback-with-capability-negotiation.md)).
 - Module boundaries must be respected in code so a future split stays possible.
+
+## Addendum (2026-12-28): native installers are now first-class alongside Docker
+
+The "planned later convenience" noted above has shipped. Native platform
+installers — a Windows Inno Setup installer (System Tray and Windows Service
+modes, bundling FFmpeg), a signed/notarized/stapled macOS `.dmg` menu bar app
+and Homebrew tap (`goozakdev/tap`), and Linux `.deb`/`.rpm` packages plus a
+POSIX `install.sh` script for systemd and OpenRC — are now first-class
+supported deployments alongside Docker. The modular-monolith architecture and
+Docker image remain unchanged.

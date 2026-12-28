@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -55,4 +57,67 @@ func TestNewHTTPServerTimeouts(t *testing.T) {
 	if srv.WriteTimeout != 0 {
 		t.Errorf("WriteTimeout = %v, want 0 — a non-zero WriteTimeout cuts off media streaming and the SSE stream mid-response; see the comment in newHTTPServer", srv.WriteTimeout)
 	}
+}
+
+// TestLoadConfigAppliesEnvFile verifies cmd/obelo's startup path applies
+// OBELO_ENV_FILE before reading config.FromEnv(), while preserving process env
+// precedence and unchanged defaults when OBELO_ENV_FILE is unset or missing.
+func TestLoadConfigAppliesEnvFile(t *testing.T) {
+	unsetForTest := func(key string) {
+		t.Helper()
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("Unsetenv(%s): %v", key, err)
+		}
+	}
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "obelo.env")
+	dataDir := filepath.Join(dir, "data")
+	envContent := "OBELO_LISTEN_ADDR=:9292\nOBELO_DATA_DIR=" + dataDir + "\nOBELO_SERVER_NAME=\"Home Box\"\n"
+	if err := os.WriteFile(envPath, []byte(envContent), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	t.Run("applies obelo.env with process env winning", func(t *testing.T) {
+		t.Setenv(config.EnvFileVar, envPath)
+		t.Setenv("OBELO_LISTEN_ADDR", ":7373")
+		unsetForTest("OBELO_DATA_DIR")
+		unsetForTest("OBELO_SERVER_NAME")
+
+		cfg, err := loadConfig()
+		if err != nil {
+			t.Fatalf("loadConfig: %v", err)
+		}
+		if cfg.ListenAddr != ":7373" {
+			t.Errorf("ListenAddr = %q, want %q (process env wins)", cfg.ListenAddr, ":7373")
+		}
+		if cfg.DataDir != dataDir {
+			t.Errorf("DataDir = %q, want %q (from obelo.env)", cfg.DataDir, dataDir)
+		}
+		if cfg.ServerName != "Home Box" {
+			t.Errorf("ServerName = %q, want %q (from obelo.env)", cfg.ServerName, "Home Box")
+		}
+	})
+
+	t.Run("missing env file falls back to defaults", func(t *testing.T) {
+		t.Setenv(config.EnvFileVar, filepath.Join(dir, "does-not-exist.env"))
+		unsetForTest("OBELO_LISTEN_ADDR")
+		unsetForTest("OBELO_DATA_DIR")
+
+		cfg, err := loadConfig()
+		if err != nil {
+			t.Fatalf("loadConfig(missing): %v", err)
+		}
+		if cfg.ListenAddr != config.Defaults().ListenAddr {
+			t.Errorf("ListenAddr = %q, want default %q", cfg.ListenAddr, config.Defaults().ListenAddr)
+		}
+	})
+
+	t.Run("unreadable env file fails boot", func(t *testing.T) {
+		t.Setenv(config.EnvFileVar, dir)
+		if _, err := loadConfig(); err == nil {
+			t.Error("loadConfig(directory) = nil error, want refusal to boot")
+		}
+	})
 }

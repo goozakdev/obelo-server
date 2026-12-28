@@ -32,17 +32,40 @@ func main() {
 	if maybeRunDebugCommand() {
 		return
 	}
-	if err := run(); err != nil {
+	if isWindowsService() {
+		if err := runWindowsService(); err != nil {
+			log.Fatalf("obelo: service fatal: %v", err)
+		}
+		return
+	}
+	if err := runInteractive(); err != nil {
 		log.Fatalf("obelo: fatal: %v", err)
 	}
 }
 
-func run() error {
-	cfg := config.FromEnv()
+// runInteractive runs the server outside a Windows Service Control Manager
+// context, cancelling on SIGINT/SIGTERM and (on Windows) an optional named
+// kernel Event passed via OBELO_SHUTDOWN_EVENT.
+func runInteractive() error {
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
 
-	// Validate the full serve configuration (including ListenAddr) before binding
-	// a listener. app.New only checks what the handler wiring needs.
-	if err := cfg.Validate(); err != nil {
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+
+	stopShutdownWatch := startShutdownEventWatcher(ctx, cancel)
+	defer stopShutdownWatch()
+
+	return run(ctx)
+}
+
+func run(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	cfg, err := loadConfig()
+	if err != nil {
 		return err
 	}
 
@@ -122,11 +145,17 @@ func run() error {
 		_ = tailnetSrv.Shutdown(ctx)
 	}()
 
-	// Serve in the background so we can react to OS signals for graceful stop.
-	// The channel is buffered per server so that a second listener failing after
-	// the first cannot block its goroutine forever on a send nobody will receive —
-	// run() reads exactly one error and returns, and a blocked send would leak the
-	// goroutine and hide whichever failure arrived second.
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	// Serve in the background so we can react to context cancellation (OS
+	// signals, Windows Service stop/shutdown, or OBELO_SHUTDOWN_EVENT) for
+	// graceful stop. The channel is buffered per server so that a second
+	// listener failing after the first cannot block its goroutine forever on a
+	// send nobody will receive — run() reads exactly one error and returns, and
+	// a blocked send would leak the goroutine and hide whichever failure arrived
+	// second.
 	serveErr := make(chan error, len(servers))
 	for _, srv := range servers {
 		go func() {
@@ -141,18 +170,37 @@ func run() error {
 		}()
 	}
 
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-
 	select {
 	case err := <-serveErr:
+		if err != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = shutdownAll(shutdownCtx, servers, tailnetSrv)
+			cancel()
+		}
 		return err
-	case <-stop:
+	case <-ctx.Done():
 		log.Printf("obelo: shutting down")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return shutdownAll(ctx, servers, tailnetSrv)
+		return shutdownAll(shutdownCtx, servers, tailnetSrv)
 	}
+}
+
+// loadConfig applies the optional OBELO_ENV_FILE (if set) before reading and
+// validating process environment configuration. Extracted from run() so
+// main_test.go can verify startup precedence without binding a listener.
+func loadConfig() (config.Config, error) {
+	if err := config.ApplyEnvFile(os.Getenv(config.EnvFileVar)); err != nil {
+		return config.Config{}, err
+	}
+	cfg := config.FromEnv()
+
+	// Validate the full serve configuration (including ListenAddr) before binding
+	// a listener. app.New only checks what the handler wiring needs.
+	if err := cfg.Validate(); err != nil {
+		return config.Config{}, err
+	}
+	return cfg, nil
 }
 
 // newServers builds the listeners this configuration asks for: always the

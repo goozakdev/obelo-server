@@ -1,0 +1,77 @@
+# nfpm configuration for Linux .deb and .rpm packages.
+# Invoked by scripts/package-linux-pkgs.sh with VERSION, ARCH, and BINARY_PATH
+# set in the environment and the repository root as working directory.
+name: obelo
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+section: video
+priority: optional
+maintainer: "Obelo Maintainers <noreply@github.com>"
+description: |
+  Self-hosted media server for movies, TV, and music.
+  Obelo scans local video and music libraries, decorates them with optional
+  metadata and artwork, and streams them to your devices from a single binary.
+homepage: https://github.com/goozakdev/obelo-server
+license: AGPL-3.0-only
+
+overrides:
+  deb:
+    depends:
+      - ffmpeg
+  rpm:
+    # Boolean rich dependency (RPM >= 4.13): stock Fedora provides ffmpeg-free
+    # in its default repositories while RPM Fusion provides ffmpeg. Accepting
+    # either lets dnf install succeed out of the box on both setups.
+    depends:
+      - "(ffmpeg or ffmpeg-free)"
+
+contents:
+  - src: "${BINARY_PATH}"
+    dst: /usr/bin/obelo
+    file_info:
+      owner: root
+      group: root
+      mode: 0755
+
+  - src: packaging/linux/obelo.service
+    dst: /etc/systemd/system/obelo.service
+    file_info:
+      owner: root
+      group: root
+      mode: 0644
+
+  - dst: /etc/obelo
+    type: dir
+    file_info:
+      owner: root
+      group: obelo
+      mode: 0750
+
+  - src: packaging/linux/obelo.env
+    dst: /etc/obelo/obelo.env
+    type: config|noreplace
+    file_info:
+      owner: root
+      group: obelo
+      mode: 0640
+
+  - src: LICENSE
+    dst: /usr/share/doc/obelo/LICENSE
+    file_info:
+      owner: root
+      group: root
+      mode: 0644
+
+  - src: README.md
+    dst: /usr/share/doc/obelo/README.md
+    file_info:
+      owner: root
+      group: root
+      mode: 0644
+
+scripts:
+  preinstall: packaging/linux/scripts/preinstall.sh
+  postinstall: packaging/linux/scripts/postinstall.sh
+  preremove: packaging/linux/scripts/preremove.sh
+  postremove: packaging/linux/scripts/postremove.sh

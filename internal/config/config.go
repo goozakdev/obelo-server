@@ -713,7 +713,12 @@ func (c Config) SubtitleCacheDir() string {
 	return filepath.Join(c.DataDir, "subtitles")
 }
 
-// FromEnv builds a Config from defaults overlaid with environment variables:
+// FromEnv builds a Config from defaults overlaid with environment variables.
+//
+// FromEnv reads only the current process environment (os.Getenv) and never
+// touches disk; callers that support an optional obelo.env file (such as
+// cmd/obelo) call ApplyEnvFile(os.Getenv(EnvFileVar)) first so process env >
+// obelo.env > Defaults().
 //
 //	OBELO_LISTEN_ADDR    -> ListenAddr
 //	OBELO_TLS_MODE       -> TLSMode (off|files|acme; default off. `files` and

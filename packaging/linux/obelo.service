@@ -1,0 +1,37 @@
+[Unit]
+Description=Obelo Media Server
+Documentation=https://github.com/goozakdev/obelo-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=obelo
+Group=obelo
+WorkingDirectory=/var/lib/obelo
+
+# Default data directory and env-file location. EnvironmentFile is listed after
+# Environment so any overrides set in /etc/obelo/obelo.env (such as a custom
+# OBELO_DATA_DIR) take precedence over the defaults above.
+Environment=OBELO_DATA_DIR=/var/lib/obelo
+Environment=OBELO_ENV_FILE=/etc/obelo/obelo.env
+EnvironmentFile=-/etc/obelo/obelo.env
+
+ExecStart=/usr/bin/obelo
+Restart=on-failure
+RestartSec=5
+
+# Exceeds Obelo's 10s graceful HTTP/SSE shutdown drain timeout.
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+# Minimal sandboxing that does not interfere with media libraries or GPU access.
+# Filesystem and device restrictions (PrivateDevices, DevicePolicy, ProtectHome,
+# ProtectSystem, ReadOnlyPaths) are intentionally omitted so hardware transcode
+# devices (/dev/dri/*, /dev/nvidia*) and arbitrary user media mounts (/mnt/*,
+# /media/*, /srv/*, /home/*, etc.) remain accessible without extra drop-ins.
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
