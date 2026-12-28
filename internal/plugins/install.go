@@ -344,17 +344,17 @@ type Manager struct {
 	// uninstall deleted, after the deleting transaction committed.
 	onUsersDeleted func(userIDs []string)
 
-	dir      string
-	registry *pluginapi.Registry
-	store    ManagerStore
-	loader   Options
-	base     func(*pluginapi.Registry)
-	reload   func(context.Context) error
-	onChange func(pluginID string)
+	dir           string
+	registry      *pluginapi.Registry
+	store         ManagerStore
+	loader        Options
+	base          func(*pluginapi.Registry)
+	reload        func(context.Context) error
+	onChange      func(pluginID string)
 	client        *http.Client
 	packageClient *http.Client
 	logf          func(string, ...any)
-	bundled  BundledSource
+	bundled       BundledSource
 	// onAside, set only by a test, hears the directory an upgrade moves the old files to.
 	onAside func(aside string)
 	now     func() time.Time
