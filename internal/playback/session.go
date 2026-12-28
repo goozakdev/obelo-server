@@ -679,7 +679,7 @@ func (m *Manager) CreateGoverned(in CreateInput, d Decision) (Session, error) {
 		case reencodeVideo:
 			rt.ownsPlaylist = true
 			rt.realignable = true
-			rt.segmentCount = segmentCountFor(sessionDurationMs(d), transcode.SegmentSeconds)
+			rt.segmentCount = videoSegmentCountFor(sessionDurationMs(d), transcode.SegmentSeconds)
 		case copyVideo && len(in.SegmentBoundaries) > 1:
 			rt.ownsPlaylist = true
 			rt.boundaries = in.SegmentBoundaries
@@ -799,6 +799,30 @@ func (m *Manager) CreateGoverned(in CreateInput, d Decision) (Session, error) {
 		TitleID:   s.TitleID,
 	})
 	return s, nil
+}
+
+// videoSegmentTailEpsilonMs is the maximum container/codec priming overhang past
+// an exact segment multiple (e.g. MP3/AAC encoder priming ~21–26 ms, MPEG-TS PCR
+// overhead ~23 ms per part) that does not warrant synthesizing a trailing video
+// segment. Video re-encodes cut on forced keyframes (`expr:gte(t,n_forced*4)`):
+// when no video frame lands at/past that boundary, linear encoding stops at
+// segment N-1 and seeking libx264 directly to N fails with "Could not open
+// encoder before EOF" (0 video frames). Folding sub-150 ms tails into the final
+// full segment keeps the synthesized video playlist aligned with ffmpeg's output.
+const videoSegmentTailEpsilonMs = 150
+
+// videoSegmentCountFor is segmentCountFor for server-owned video re-encode
+// playlists, folding tiny container/codec priming overhangs (<= videoSegmentTailEpsilonMs)
+// past a full segment boundary into the final segment.
+func videoSegmentCountFor(durationMs int64, segmentSeconds int) int {
+	if durationMs <= 0 || segmentSeconds <= 0 {
+		return 0
+	}
+	segMs := int64(segmentSeconds) * 1000
+	if durationMs > segMs && durationMs%segMs <= videoSegmentTailEpsilonMs {
+		return int(durationMs / segMs)
+	}
+	return segmentCountFor(durationMs, segmentSeconds)
 }
 
 // segmentCountFor computes how many HLS segments cover a File of durationMs at

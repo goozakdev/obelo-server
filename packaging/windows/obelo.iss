@@ -333,22 +333,18 @@ begin
     'NETWORK SHARES REQUIRE UNC PATHS' + #13#10 +
     '----------------------------------------------------------------------' + #13#10 +
     'Windows Services run in Session 0 under a system account and CANNOT see ' +
-    'mapped drive letters (such as Z:\Media).' + #13#10 +
-    #13#10 +
+    'mapped drive letters (such as Z:\Media).' + #13#10 + #13#10 +
     'When adding network media libraries in Obelo, always use full UNC paths ' +
     '(for example, \\server\share\Media) instead of mapped drive letters, and ' +
-    'make sure the service account has read access to the network share.' + #13#10 +
-    #13#10 +
+    'make sure the service account has read access to the network share.' + #13#10 + #13#10 +
     'If you rely on mapped network drives, click Back and select Basic Install ' +
-    '(System Tray App) instead.' + #13#10 +
-    #13#10 +
+    '(System Tray App) instead.' + #13#10 + #13#10 +
     'DATA & CONFIGURATION LOCATION' + #13#10 +
     '----------------------------------------------------------------------' + #13#10 +
     'Service data, logs, and optional configuration live under %ProgramData%\Obelo:' + #13#10 +
     '  - Database & caches:  %ProgramData%\Obelo\data' + #13#10 +
     '  - Rotating log file:  %ProgramData%\Obelo\logs\obelo.log' + #13#10 +
-    '  - Environment config: %ProgramData%\Obelo\obelo.env' + #13#10 +
-    #13#10 +
+    '  - Environment config: %ProgramData%\Obelo\obelo.env' + #13#10 + #13#10 +
     'SERVICE MANAGEMENT' + #13#10 +
     '----------------------------------------------------------------------' + #13#10 +
     'Use Windows Services (services.msc -> "Obelo Server") or an elevated command prompt:' + #13#10 +

@@ -56,10 +56,24 @@ cd "$repo_root"
 deb_target="$out_dir/obelo_${version}_linux_${arch}.deb"
 rpm_target="$out_dir/obelo_${version}_linux_${arch}.rpm"
 
-VERSION="$version" ARCH="$arch" BINARY_PATH="$binary_path" \
-  "$NFPM" package --config packaging/linux/nfpm.yaml --packager deb --target "$deb_target"
+# Render packaging/linux/nfpm.yaml with concrete VERSION, ARCH, and BINARY_PATH
+# values so nfpm does not need to expand ${BINARY_PATH} inside contents[].src.
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+rendered_cfg="$tmp_dir/nfpm.yaml"
+
+escape_sed_repl() {
+  printf '%s' "$1" | sed 's/[\\&|]/\\&/g'
+}
+
+sed \
+  -e "s|\${VERSION}|$(escape_sed_repl "$version")|g" \
+  -e "s|\${ARCH}|$(escape_sed_repl "$arch")|g" \
+  -e "s|\${BINARY_PATH}|$(escape_sed_repl "$binary_path")|g" \
+  packaging/linux/nfpm.yaml > "$rendered_cfg"
+
+"$NFPM" package --config "$rendered_cfg" --packager deb --target "$deb_target"
 echo "wrote $deb_target"
 
-VERSION="$version" ARCH="$arch" BINARY_PATH="$binary_path" \
-  "$NFPM" package --config packaging/linux/nfpm.yaml --packager rpm --target "$rpm_target"
+"$NFPM" package --config "$rendered_cfg" --packager rpm --target "$rpm_target"
 echo "wrote $rpm_target"
