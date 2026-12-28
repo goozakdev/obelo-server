@@ -658,6 +658,7 @@ print_manual_instructions() {
     printf '\n'
     info "Binary installed without system service integration."
     printf 'Run Obelo manually with:\n'
+    # shellcheck disable=SC2016
     printf '  OBELO_DATA_DIR="$HOME/.local/share/obelo" %s/obelo\n' "$INSTALL_DIR"
     if ! is_root && ! is_truthy "$OBELO_NO_SERVICE"; then
         printf '\nTo install and enable the systemd/OpenRC service automatically, re-run as root (e.g. with sudo).\n'
