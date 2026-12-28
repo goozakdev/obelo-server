@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,8 +184,10 @@ func TestReadEnvFileMissingAndErrors(t *testing.T) {
 		t.Errorf("ReadEnvFile(directory) error = %v, want it to mention %q", err, dir)
 	}
 
-	// Permission denied returns a clear error naming the file (skipped as root).
-	if os.Geteuid() != 0 {
+	// Permission denied returns a clear error naming the file (skipped as root
+	// and on Windows, where POSIX mode 0o000 only sets the read-only attribute
+	// and still permits reading).
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		unreadable := filepath.Join(dir, "unreadable.env")
 		if err := os.WriteFile(unreadable, []byte("OBELO_LISTEN_ADDR=:9090\n"), 0o000); err != nil {
 			t.Fatalf("WriteFile: %v", err)

@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,7 +66,7 @@ func TestRemoteBrowseCarriesNoFilesystemPaths(t *testing.T) {
 				rooted(where+"[]", val, out)
 			}
 		case string:
-			if strings.HasPrefix(t2, "/") && !strings.HasPrefix(t2, "/api/v1/") {
+			if (filepath.IsAbs(t2) || strings.HasPrefix(t2, "/")) && !strings.HasPrefix(t2, "/api/v1/") {
 				*out = append(*out, where+" = "+t2)
 			}
 		}

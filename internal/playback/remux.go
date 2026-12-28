@@ -513,11 +513,13 @@ func (rt *hlsRuntime) realignIf(target int, needed func(start int) bool) error {
 		// fails the same way and turns every segment request into a crash loop.
 		return fmt.Errorf("%w: %w", ErrJobFailed, rt.jobExitErr)
 	}
-	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil && target >= rt.startNumber {
+	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil && target >= rt.startNumber && !rt.isMissingTailSegmentLocked(target) {
 		// The current job already ran cleanly from startNumber to EOF: any segment
 		// at or past startNumber that is absent does not exist in the media, so
 		// relaunching at target would only seek past EOF. A backward seek
-		// (target < startNumber) still realigns.
+		// (target < startNumber) still realigns, as does the final synthesized
+		// segment when its predecessor reached disk (container priming overhang
+		// past the last forced keyframe boundary).
 		return nil
 	}
 	if rt.job != nil && !needed(rt.startNumber) {
@@ -988,10 +990,30 @@ func (rt *hlsRuntime) shouldRealign(idx int) bool {
 	if idx < rt.startNumber {
 		return true
 	}
-	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil {
+	if rt.job != nil && rt.jobExited && rt.jobExitErr == nil && !rt.isMissingTailSegmentLocked(idx) {
 		return false
 	}
 	return idx > rt.startNumber+realignLookahead
+}
+
+// isMissingTailSegmentLocked reports whether idx is the final synthesized
+// segment of a server-owned playlist whose immediate predecessor was written
+// by an earlier startNumber. When container duration exceeds an exact multiple
+// of SegmentSeconds by codec/mux priming (e.g. 16.025 s), a linear ffmpeg run
+// from 0 stops cleanly after segment N-1; allowing one realign directly to N
+// (when startNumber < N) lets ffmpeg emit the tail segment instead of 404ing,
+// without looping if that realigned run at startNumber == N also exits cleanly.
+// Caller holds rt.mu.
+func (rt *hlsRuntime) isMissingTailSegmentLocked(idx int) bool {
+	if !rt.ownsPlaylist || rt.segmentCount <= 1 || idx != rt.segmentCount-1 || idx <= rt.startNumber {
+		return false
+	}
+	nameFmt := rt.segNameFmt
+	if nameFmt == "" {
+		nameFmt = segmentNameFmt
+	}
+	prev := rt.segmentPath(fmt.Sprintf(nameFmt, idx-1))
+	return prev != "" && fileExists(prev)
 }
 
 // segmentNameFmt / parseSegmentIndex bridge the transcode.SegmentPattern
