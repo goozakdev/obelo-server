@@ -274,8 +274,8 @@ check(errors, jobs.dig("package-macos", "env", "OBELO_CREATE_DMG_SKIP_JENKINS") 
 
 check(errors, pub_sh.include?("LC_ALL=C sort") && pub_sh.include?("sha256sum -c SHA256SUMS"),
       "release.yml: publish must deterministically sort and verify SHA256SUMS")
-check(errors, pub_sh.include?("gh release create") && pub_sh.include?("--generate-notes") && pub_sh.include?("--verify-tag"),
-      "release.yml: publish missing gh release create --generate-notes --verify-tag")
+check(errors, pub_sh.include?("gh release create") && pub_sh.include?('--repo "$GITHUB_REPOSITORY"') && pub_sh.include?("--generate-notes") && pub_sh.include?("--verify-tag"),
+      "release.yml: publish missing gh release create --repo \"$GITHUB_REPOSITORY\" --generate-notes --verify-tag")
 %w[*.tar.gz *.zip *.exe *.dmg *.deb *.rpm SHA256SUMS].each do |glob|
   check(errors, pub_sh.include?("dist/#{glob}"),
         "release.yml: publish gh release create missing dist/#{glob}")
