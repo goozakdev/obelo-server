@@ -63,12 +63,14 @@ func TestRunContextCancellationShutsDownCleanly(t *testing.T) {
 		runErrCh <- run(ctx)
 	}()
 
-	// Wait until the HTTP listener is serving requests. Allow generous headroom
-	// for cold bundled-plugin compilation on slower CI hosts.
-	client := &http.Client{Timeout: 500 * time.Millisecond}
+	// Wait until the HTTP listener is serving requests. Under full-repo parallel
+	// `go test ./...` on a 2-vCPU CI runner, cold wazero compilation of all 10
+	// bundled plugins can exceed 30s, so allow generous headroom.
+	client := &http.Client{Timeout: 2 * time.Second}
 	url := "http://" + addr + "/api/v1/server"
-	readyDeadline := time.Now().Add(30 * time.Second)
+	readyDeadline := time.Now().Add(2 * time.Minute)
 	ready := false
+	var lastErr error
 	for time.Now().Before(readyDeadline) {
 		select {
 		case err := <-runErrCh:
@@ -82,12 +84,15 @@ func TestRunContextCancellationShutsDownCleanly(t *testing.T) {
 				ready = true
 				break
 			}
+			lastErr = fmt.Errorf("unexpected status %d", resp.StatusCode)
+		} else {
+			lastErr = err
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	if !ready {
 		cancel()
-		t.Fatalf("server on %s did not become ready in time", addr)
+		t.Fatalf("server on %s did not become ready in time (last error: %v)", addr, lastErr)
 	}
 
 	// Cancel ctx and confirm run(ctx) drains cleanly and returns nil.
