@@ -819,3 +819,65 @@ func TestRenameWithRetryDoesNotRetryAGoneTarget(t *testing.T) {
 		t.Errorf("took %v, want no backoff wait", d)
 	}
 }
+
+// TestStrandedTempPlaylistRecoveredAfterSharingViolation: when ffmpeg's final
+// temp_file rename (index.m3u8.tmp -> index.m3u8) fails on Windows because a
+// reader held index.m3u8 open, both playlistCut and finishPlaylist recover the
+// complete stranded .tmp instead of truncating the end of the stream, while
+// ignoring a truncated/malformed .tmp.
+func TestStrandedTempPlaylistRecoveredAfterSharingViolation(t *testing.T) {
+	stale := "#EXTM3U\n#EXT-X-VERSION:6\n#EXTINF:4.000000,\nsegment000.ts\n"
+	newer := stale + "#EXTINF:4.000000,\nsegment001.ts\n"
+
+	// 1. playlistCut promotes complete stranded .tmp and reports full duration.
+	dir1 := t.TempDir()
+	p1 := filepath.Join(dir1, transcode.PlaylistName)
+	if err := os.WriteFile(p1, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p1+".tmp", []byte(newer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sec, segs := playlistCut(dir1)
+	if sec != 8.0 || segs != 2 {
+		t.Fatalf("playlistCut = (%.3f, %d), want (8.000, 2)", sec, segs)
+	}
+	if got, _ := os.ReadFile(p1); string(got) != newer {
+		t.Errorf("index.m3u8 after playlistCut recovery = %q, want %q", got, newer)
+	}
+	if _, err := os.Stat(p1 + ".tmp"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("index.m3u8.tmp should be moved away after recovery, stat err = %v", err)
+	}
+
+	// 2. finishPlaylist recovers stranded .tmp, appends ENDLIST, and removes .tmp.
+	dir2 := t.TempDir()
+	p2 := filepath.Join(dir2, transcode.PlaylistName)
+	if err := os.WriteFile(p2, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2+".tmp", []byte(newer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &run{dir: dir2}
+	svc := &Service{sessions: map[string]*Session{"s1": {ID: "s1", run: r}}}
+	svc.finishPlaylist("s1", r)
+	if got, _ := os.ReadFile(p2); string(got) != newer+"#EXT-X-ENDLIST\n" {
+		t.Errorf("finished index.m3u8 = %q, want %q", got, newer+"#EXT-X-ENDLIST\n")
+	}
+	if _, err := os.Stat(p2 + ".tmp"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("index.m3u8.tmp should be removed after finishPlaylist, stat err = %v", err)
+	}
+
+	// 3. A truncated/corrupt .tmp (e.g. cut off mid-line after #EXTINF) is ignored.
+	dir3 := t.TempDir()
+	p3 := filepath.Join(dir3, transcode.PlaylistName)
+	if err := os.WriteFile(p3, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p3+".tmp", []byte(stale+"#EXTINF:4.000000,\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sec, segs := playlistCut(dir3); sec != 4.0 || segs != 1 {
+		t.Errorf("playlistCut with truncated .tmp = (%.3f, %d), want (4.000, 1)", sec, segs)
+	}
+}

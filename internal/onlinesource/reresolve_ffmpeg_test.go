@@ -142,7 +142,7 @@ func TestRealFFmpegRestartsAfterAMidStreamRefusalAndKeepsAContinuousPlaylist(t *
 		if time.Now().After(deadline) {
 			t.Fatalf("the playlist never ended; ffmpeg runs: %d; playlist:\n%s", runner.count(), b)
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(encodedPoll)
 	}
 
 	if runner.count() != 2 || p.resolves() != 2 {

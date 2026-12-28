@@ -315,13 +315,61 @@ func (s *Service) restartEncode(sessionID string, old *run) (*run, bool) {
 
 // playlistCut reads the playlist ffmpeg has written in dir and returns the seconds of
 // media it lists (the sum of the EXTINF durations) and how many segments that is.
+// If ffmpeg left behind a newer, complete index.m3u8.tmp (on Windows, ff_rename fails
+// with ERROR_SHARING_VIOLATION when a player holds index.m3u8 open), it promotes the
+// stranded temp file first so a subsequent +append_list run extends the full playlist.
 func playlistCut(dir string) (seconds float64, segments int) {
-	b, err := os.ReadFile(filepath.Join(dir, transcode.PlaylistName))
+	b, recovered, err := readLatestPlaylist(dir)
 	if err != nil {
 		return 0, 0
 	}
+	if recovered {
+		path := filepath.Join(dir, transcode.PlaylistName)
+		_ = renameWithRetry(path+".tmp", path)
+	}
+	seconds, segments, _ = parsePlaylistStats(b)
+	return seconds, segments
+}
+
+// readLatestPlaylist reads index.m3u8 after ffmpeg has exited, preferring a complete,
+// newer stranded index.m3u8.tmp when ffmpeg's final temp_file rename lost a Windows
+// sharing-violation race against a concurrent reader.
+func readLatestPlaylist(dir string) (body []byte, recovered bool, err error) {
+	path := filepath.Join(dir, transcode.PlaylistName)
+	cur, curErr := os.ReadFile(path)
+	tmp, tmpErr := os.ReadFile(path + ".tmp")
+	if tmpErr == nil {
+		tmpSec, tmpSegs, complete := parsePlaylistStats(tmp)
+		if complete {
+			if curErr != nil {
+				return tmp, true, nil
+			}
+			curSec, curSegs, _ := parsePlaylistStats(cur)
+			if tmpSegs > curSegs || (tmpSegs == curSegs && tmpSec > curSec) {
+				return tmp, true, nil
+			}
+		}
+	}
+	if curErr != nil {
+		return nil, false, curErr
+	}
+	return cur, false, nil
+}
+
+// parsePlaylistStats sums EXTINF durations and counts segments in an HLS playlist.
+// complete reports whether the playlist begins with #EXTM3U, ends with a newline, and
+// ends on a segment line or #EXT-X-ENDLIST (rejecting a temp file truncated mid-write).
+func parsePlaylistStats(b []byte) (seconds float64, segments int, complete bool) {
+	if !bytes.HasPrefix(b, []byte("#EXTM3U")) || !bytes.HasSuffix(b, []byte("\n")) {
+		return 0, 0, false
+	}
+	var lastLine string
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		lastLine = line
 		if d, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
 			d, _, _ = strings.Cut(d, ",")
 			if v, err := strconv.ParseFloat(d, 64); err == nil && v > 0 {
@@ -330,7 +378,8 @@ func playlistCut(dir string) (seconds float64, segments int) {
 			}
 		}
 	}
-	return math.Round(seconds*1000) / 1000, segments
+	complete = segments > 0 && (strings.HasSuffix(lastLine, ".ts") || lastLine == "#EXT-X-ENDLIST")
+	return math.Round(seconds*1000) / 1000, segments, complete
 }
 
 // finishPlaylist marks r's playlist complete once its encode has ended cleanly,
@@ -345,7 +394,7 @@ func (s *Service) finishPlaylist(sessionID string, r *run) {
 		return
 	}
 	path := filepath.Join(r.dir, transcode.PlaylistName)
-	b, err := os.ReadFile(path)
+	b, recovered, err := readLatestPlaylist(r.dir)
 	if err != nil || bytes.Contains(b, []byte("#EXT-X-ENDLIST")) {
 		return
 	}
@@ -363,6 +412,10 @@ func (s *Service) finishPlaylist(sessionID string, r *run) {
 			return // The session ended and its directory went with it; nothing to finish.
 		}
 		log.Printf("obelo: online source: could not finish playlist %s: %v", path, err)
+		return
+	}
+	if recovered {
+		_ = os.Remove(path + ".tmp")
 	}
 }
 
