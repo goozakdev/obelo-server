@@ -44,4 +44,15 @@ describe("AppHeader feature gating", () => {
     expect(screen.queryByTestId("nav-collections")).not.toBeInTheDocument();
     expect(screen.getByTestId("nav-playlists")).toBeInTheDocument();
   });
+
+  it("shows the About link in the user menu for both Admins and Members", async () => {
+    renderWithAuth(<AppHeader />, {
+      user: { id: "u2", username: "viewer", role: "member" },
+    });
+    await openUserMenu();
+    const about = screen.getByTestId("nav-about");
+    expect(about).toBeInTheDocument();
+    expect(about).toHaveAttribute("href", "/about");
+    expect(screen.queryByTestId("admin-link")).not.toBeInTheDocument();
+  });
 });

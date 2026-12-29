@@ -6918,3 +6918,115 @@ textarea.metadata-input {
   width: min(22rem, 40vw);
   max-height: 8rem;
 }
+
+/* --- About & Attribution screen (/about) ---------------------------------- */
+.about-page-title {
+  margin-bottom: 1.25rem;
+}
+
+.about-card + .about-card {
+  margin-top: 1.25rem;
+}
+
+.about-intro {
+  margin: 0 0 1.25rem;
+  color: var(--text-dim);
+  font-size: 0.92rem;
+}
+
+.attribution-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.attribution-row {
+  display: grid;
+  grid-template-columns: 9.5rem 1fr;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.9rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.attribution-row:first-child {
+  border-top: 0;
+  padding-top: 0.25rem;
+}
+
+.attribution-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+}
+
+.attribution-logo {
+  display: block;
+  max-width: 100%;
+  max-height: 1.5rem;
+  width: auto;
+  height: auto;
+}
+
+/* Keep the TMDB logo clearly less prominent than Obelo's own wordmark while
+   preserving its unmodified aspect ratio and colors per TMDB guidelines. */
+.attribution-logo-tmdb {
+  max-height: 1.1rem;
+}
+
+.attribution-logo-tall {
+  max-height: 2.25rem;
+}
+
+.attribution-name {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--text);
+  text-align: center;
+}
+
+.attribution-body p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-dim);
+}
+
+.attribution-body strong {
+  color: var(--text);
+  font-weight: 550;
+}
+
+.attribution-body a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.attribution-body a:hover {
+  text-decoration: underline;
+}
+
+.about-footnote {
+  margin: 1rem 0 0;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+
+@media (max-width: 540px) {
+  .attribution-row {
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+  }
+
+  .attribution-mark {
+    justify-content: flex-start;
+  }
+
+  .attribution-name {
+    text-align: left;
+  }
+}

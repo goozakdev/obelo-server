@@ -24,6 +24,10 @@ export default defineConfig({
     outDir: "../internal/webui/dist",
     // Fail the build (and surface in CI) rather than silently emitting nothing.
     emptyOutDir: true,
+    // Never inline small images as `data:` URIs: the Go server's CSP sets
+    // `img-src 'self'` (internal/webui/webui.go), which blocks `data:` images
+    // and would silently break any bundled asset under Vite's 4 KiB default.
+    assetsInlineLimit: 0,
   },
   server: {
     port: 5173,

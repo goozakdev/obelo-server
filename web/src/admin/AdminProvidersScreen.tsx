@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiClient } from "../api/client";
 import { errorMessage } from "../screens/errorMessage";
 import type {
@@ -293,7 +294,12 @@ export default function AdminProvidersScreen() {
       <p className="admin-providers-intro">
         Configure which external metadata sources decorate your library. Enabling a
         source and editing its settings take effect immediately — no restart. Keys
-        are stored on the server and never shown again.
+        are stored on the server and never shown again. Provider attributions and
+        licenses are listed on the{" "}
+        <Link to="/about" data-testid="providers-about-link">
+          About
+        </Link>{" "}
+        page.
       </p>
 
       {/* The master consent switch (ADR-0032): the operator's off switch for all

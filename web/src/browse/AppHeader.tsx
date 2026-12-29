@@ -285,6 +285,17 @@ function UserMenu({
               </Link>
             </li>
           )}
+          <li role="none">
+            <Link
+              role="menuitem"
+              className="nav-dropdown-item"
+              to="/about"
+              data-testid="nav-about"
+              onClick={() => setOpen(false)}
+            >
+              About
+            </Link>
+          </li>
           <MarkerAutoSkipMenu />
           {roster.length > 0 && (
             <>

@@ -555,12 +555,24 @@ with any of them.
     <td>Movie &amp; TV metadata and artwork. <b>This product uses the TMDB API but is not endorsed or certified by <a href="https://www.themoviedb.org/">TMDB</a>.</b></td>
   </tr>
   <tr>
+    <td width="180" align="center"><b>TheTVDB</b></td>
+    <td>TV show, season, and episode metadata. Metadata provided by <a href="https://thetvdb.com/">TheTVDB</a>. Please consider adding missing information or subscribing.</td>
+  </tr>
+  <tr>
+    <td width="180" align="center"><b>OMDb API</b></td>
+    <td>Supplemental movie plots, content ratings, and genres from the <a href="https://www.omdbapi.com/">OMDb API</a>, licensed under <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>.</td>
+  </tr>
+  <tr>
+    <td width="180" align="center"><b>AniDB</b></td>
+    <td>Anime metadata and cover artwork from <a href="https://anidb.net/">AniDB</a>.</td>
+  </tr>
+  <tr>
     <td width="180" align="center"><img src="assets/attribution/musicbrainz.svg" alt="MusicBrainz" height="52"></td>
-    <td>Music metadata (artists, albums, tracks) from <a href="https://musicbrainz.org/">MusicBrainz</a>, the open music encyclopedia.</td>
+    <td>Music metadata (artists, albums, tracks, and community genre tags) from <a href="https://musicbrainz.org/">MusicBrainz</a>, the open music encyclopedia. Core data is CC0; community tags are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/">CC BY-NC-SA 3.0</a>.</td>
   </tr>
   <tr>
     <td width="180" align="center"><img src="assets/attribution/fanarttv.png" alt="fanart.tv" height="44"></td>
-    <td>Additional artist and fan artwork courtesy of <a href="https://fanart.tv/">fanart.tv</a>.</td>
+    <td>Additional artist, movie, and TV artwork courtesy of <a href="https://fanart.tv/">fanart.tv</a>.</td>
   </tr>
   <tr>
     <td width="180" align="center"><img src="assets/attribution/theaudiodb.png" alt="TheAudioDB" height="26"></td>
@@ -569,9 +581,11 @@ with any of them.
 </table>
 
 Album cover art is additionally sourced from the
-[Cover Art Archive](https://coverartarchive.org/). Logos and trademarks are the
-property of their respective owners and are used here solely to credit the data
-sources.
+[Cover Art Archive](https://coverartarchive.org/) (images remain the copyright
+of their respective owners). Optional subtitles and lyrics are sourced from
+[OpenSubtitles](https://www.opensubtitles.com/) and
+[LRCLIB](https://lrclib.net/). Logos and trademarks are the property of their
+respective owners and are used here solely to credit the data sources.
 
 ---
 

@@ -21,6 +21,7 @@ import { ChunkErrorBoundary } from "./lib/chunkRecovery";
 // first paint (and a Member, who can never open /admin) does not download and
 // parse every screen. Each import() becomes its own chunk.
 const ProfileScreen = lazy(() => import("./screens/ProfileScreen"));
+const AboutScreen = lazy(() => import("./screens/AboutScreen"));
 const LinkScreen = lazy(() => import("./screens/LinkScreen"));
 const AdminScreen = lazy(() => import("./screens/AdminScreen"));
 const LibraryListScreen = lazy(() => import("./browse/LibraryListScreen"));
@@ -162,6 +163,14 @@ export default function App() {
             element={
               <RequireAuth>
                 <ProfileScreen />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/about"
+            element={
+              <RequireAuth>
+                <AboutScreen />
               </RequireAuth>
             }
           />
