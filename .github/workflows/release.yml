@@ -1,8 +1,9 @@
 # Pushing a v* tag builds the Obelo release archives, native platform installers
 # (.deb, .rpm, Windows Inno Setup .exe, macOS .dmg), unified SHA256SUMS, attaches
-# them to a GitHub Release, and updates goozakdev/homebrew-tap.
-# workflow_dispatch runs the full build/package/checksum pipeline, uploads all
-# artifacts as a workflow artifact, and publishes nothing. See docs/releasing.md.
+# them to a GitHub Release, updates goozakdev/homebrew-tap, and pushes the
+# linux/amd64 Docker image to ghcr.io/goozakdev/obelo-server.
+# workflow_dispatch runs the full build/package/checksum/docker-verify pipeline,
+# uploads all artifacts as a workflow artifact, and publishes nothing. See docs/releasing.md.
 #
 # Every secret below is optional: with none set the pipeline still succeeds and
 # produces credential-free, unsigned binaries/DMG and skips the Homebrew tap
@@ -500,3 +501,150 @@ jobs:
           fi
           git commit -m "obelo ${RELEASE_VERSION}"
           git push
+
+  publish-docker:
+    needs: [build-archives, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+      IMAGE_NAME: ghcr.io/goozakdev/obelo-server
+      OBELO_RELEASE_SIGNING_KEY: ${{ secrets.OBELO_RELEASE_SIGNING_KEY }}
+      OBELO_RELEASE_PUBLIC_KEY: ${{ secrets.OBELO_RELEASE_PUBLIC_KEY }}
+      OBELO_BOOTSTRAP_TMDB_KEY: ${{ secrets.OBELO_BOOTSTRAP_TMDB_KEY }}
+      OBELO_BOOTSTRAP_FANART_KEY: ${{ secrets.OBELO_BOOTSTRAP_FANART_KEY }}
+      OBELO_BOOTSTRAP_ENVELOPE_URL: ${{ secrets.OBELO_BOOTSTRAP_ENVELOPE_URL }}
+      OBELO_APP_ENC_KEY: ${{ secrets.OBELO_APP_ENC_KEY }}
+      OBELO_ROTATION_URL: ${{ secrets.OBELO_ROTATION_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (linux/amd64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            --platform linux/amd64
+            --provenance=false
+            -f docker/Dockerfile
+            --load
+            --build-arg "VERSION=${RELEASE_VERSION}"
+            --build-arg "VCS_REF=${GITHUB_SHA}"
+            --build-arg "CACHE_EPOCH=${GITHUB_SHA}"
+            -t "${IMAGE_NAME}:${RELEASE_VERSION}"
+          )
+          if [ -n "${OBELO_RELEASE_SIGNING_KEY:-}" ]; then
+            args+=(--secret id=release_sign_key,env=OBELO_RELEASE_SIGNING_KEY)
+          fi
+          if [ -n "${OBELO_RELEASE_PUBLIC_KEY:-}" ]; then
+            args+=(--secret id=release_pub_key,env=OBELO_RELEASE_PUBLIC_KEY)
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_TMDB_KEY:-}" ]; then
+            args+=(--secret id=tmdb_key,env=OBELO_BOOTSTRAP_TMDB_KEY)
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_FANART_KEY:-}" ]; then
+            args+=(--secret id=fanart_key,env=OBELO_BOOTSTRAP_FANART_KEY)
+          fi
+          if [ -n "${OBELO_APP_ENC_KEY:-}" ]; then
+            args+=(--secret id=app_enc_key,env=OBELO_APP_ENC_KEY)
+          fi
+          if [ -n "${OBELO_ROTATION_URL:-}" ]; then
+            args+=(--build-arg "OBELO_ROTATION_URL=${OBELO_ROTATION_URL}")
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_ENVELOPE_URL:-}" ]; then
+            args+=(--build-arg "OBELO_BOOTSTRAP_ENVELOPE_URL=${OBELO_BOOTSTRAP_ENVELOPE_URL}")
+          fi
+
+          docker buildx build "${args[@]}" .
+
+      - name: Verify Docker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="${IMAGE_NAME}:${RELEASE_VERSION}"
+          verify_bin="$RUNNER_TEMP/obelo-docker-verify"
+          cleanup() {
+            docker rm -f obelo-verify >/dev/null 2>&1 || true
+            rm -f "$verify_bin"
+          }
+          trap cleanup EXIT
+
+          # 1. Platform must be linux/amd64.
+          plat=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+          echo "Image platform: $plat"
+          test "$plat" = "linux/amd64"
+
+          # 2. Embedded SPA must be real (not placeholder) and no bare TMDB key.
+          docker create --name obelo-verify --platform linux/amd64 "$image" >/dev/null
+          docker cp obelo-verify:/usr/local/bin/obelo "$verify_bin"
+          docker rm -f obelo-verify >/dev/null
+          if grep -aFq 'obelo-spa-placeholder' "$verify_bin"; then
+            echo "ERROR: Docker image embeds obelo-spa-placeholder instead of the real SPA bundle" >&2
+            exit 1
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_TMDB_KEY:-}" ] && grep -aFq "$OBELO_BOOTSTRAP_TMDB_KEY" "$verify_bin"; then
+            echo "ERROR: bare OBELO_BOOTSTRAP_TMDB_KEY found in Docker image binary" >&2
+            exit 1
+          fi
+
+          # 3. Boot container and verify /api/v1/server (version + tailscale) and bundled plugins.
+          expected_plugins=$(ls -1 plugins/*/manifest.json | wc -l | tr -d ' ')
+          docker run -d --name obelo-verify --platform linux/amd64 -p 127.0.0.1:18080:8080 "$image" >/dev/null
+          ready=0
+          for _ in $(seq 1 120); do
+            if body=$(curl -fsS http://127.0.0.1:18080/api/v1/server 2>/dev/null); then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "ERROR: obelo container did not become ready within 120s" >&2
+            docker logs obelo-verify >&2 || true
+            exit 1
+          fi
+          echo "Handshake: $body"
+          python3 - "$body" "$RELEASE_VERSION" <<'PY'
+          import json, sys
+          info = json.loads(sys.argv[1])
+          want_ver = sys.argv[2]
+          got_ver = info.get("version")
+          if got_ver != want_ver:
+              raise SystemExit(f"version mismatch: got {got_ver!r}, want {want_ver!r}")
+          if info.get("features", {}).get("tailscale") is not True:
+              raise SystemExit(f"expected features.tailscale == true, got {info.get('features')!r}")
+          PY
+
+          installed=$(docker logs obelo-verify 2>&1 | grep -c 'shipped with this server and was installed' || true)
+          echo "Bundled plugins installed: ${installed}/${expected_plugins}"
+          if [ "$installed" -ne "$expected_plugins" ]; then
+            echo "ERROR: expected ${expected_plugins} bundled plugins installed, got ${installed}" >&2
+            docker logs obelo-verify >&2 || true
+            exit 1
+          fi
+
+      - name: Log in to GHCR
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push Docker image
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE_NAME}:${RELEASE_VERSION}"
+          if [[ "$RELEASE_VERSION" != *-* ]]; then
+            docker tag "${IMAGE_NAME}:${RELEASE_VERSION}" "${IMAGE_NAME}:latest"
+            docker push "${IMAGE_NAME}:latest"
+          else
+            echo "Prerelease ${RELEASE_VERSION}; skipping :latest tag."
+          fi

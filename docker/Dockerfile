@@ -222,6 +222,10 @@ ARG OBELO_BOOTSTRAP_ENVELOPE_URL=""
 # alternative if you would rather not think about it.
 ARG CACHE_EPOCH=""
 
+# Release version stamped into internal/server.Version (matching Makefile's
+# VERSION=<v>). Empty by default so dev builds keep server.Version's default.
+ARG VERSION=""
+
 # Static amd64 binary. -trimpath + -ldflags "-s -w" shrink it; no CGO needed. The
 # resolved default credentials (empty unless the secrets are set) are NOT passed with
 # -X: Go records the whole -ldflags string in the binary's build info, so `go version -m`
@@ -274,8 +278,12 @@ RUN --mount=type=secret,id=tmdb_key \
     OBELO_APP_ENC_KEY="${APP_ENC_KEY}" OBELO_BOOTSTRAP_ENVELOPE="${ENVELOPE}" \
     OBELO_ROTATION_URL="${OBELO_ROTATION_URL}" OBELO_RELEASE_PUBLIC_KEY="${RELEASE_PUB}" \
     go run ./internal/buildvalues/cmd/genbuildvalues; \
+    LDFLAGS="-s -w"; \
+    if [ -n "${VERSION}" ]; then \
+      LDFLAGS="${LDFLAGS} -X github.com/goozakdev/obelo-server/internal/server.Version=${VERSION}"; \
+    fi; \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -tags tailscale -ldflags="-s -w" \
+    go build -trimpath -tags tailscale -ldflags="${LDFLAGS}" \
       -o /out/obelo ./cmd/obelo
 
 # ---------------------------------------------------------------------------
@@ -317,6 +325,16 @@ RUN --mount=type=secret,id=tmdb_key \
 # glibc base is the only way an NVIDIA card works here.
 # ---------------------------------------------------------------------------
 FROM --platform=linux/amd64 debian:trixie-slim AS runtime
+
+ARG VERSION=""
+ARG VCS_REF=""
+LABEL org.opencontainers.image.title="Obelo" \
+      org.opencontainers.image.description="Self-hosted media server for movies, TV, and music" \
+      org.opencontainers.image.url="https://obelo.tv" \
+      org.opencontainers.image.source="https://github.com/goozakdev/obelo-server" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}"
 
 # ffmpeg bundles ffprobe; ca-certificates for outbound HTTPS (TMDB/MusicBrainz);
 # tzdata so scheduled scans honor the configured timezone.

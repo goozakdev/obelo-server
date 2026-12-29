@@ -229,8 +229,16 @@ export OBELO_RELEASE_PUBLIC_KEY=<the matching base64 PUBLIC key>
 
 ### Publishing an official image
 
-Run these five checks **before** `docker push`. Each one covers a failure that
-looks like success locally.
+Official release images are built, verified, and pushed automatically by
+`.github/workflows/release.yml` (`publish-docker`) whenever a `v*` tag is pushed
+— publishing `ghcr.io/goozakdev/obelo-server:<version>` and `:latest` (with
+`VERSION` stamped into `internal/server.Version` via `--build-arg VERSION=...`).
+Ensure the GHCR package grants Actions **Write** access to
+`goozakdev/obelo-server` under
+`https://github.com/users/goozakdev/packages/container/obelo-server/settings`.
+
+If you need to build and push manually, run these five checks **before**
+`docker push`. Each one covers a failure that looks like success locally.
 
 ```sh
 # 0. ARCHITECTURE — the suite has to have RUN on amd64, not merely compiled for it.

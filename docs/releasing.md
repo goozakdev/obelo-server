@@ -9,7 +9,8 @@ git tag v0.2.0 && git push origin v0.2.0
 `.github/workflows/release.yml` runs the CI gate, builds the cross-platform
 archives, packages native installers on their target runners in parallel,
 computes a unified `SHA256SUMS`, creates a GitHub Release with generated notes,
-and updates `goozakdev/homebrew-tap`.
+updates `goozakdev/homebrew-tap`, and builds and pushes the `linux/amd64` Docker
+image to `ghcr.io/goozakdev/obelo-server`.
 
 The version is the tag without the leading `v`, stamped into
 `internal/server.Version` (so `GET /api/v1/server` and the User-Agent report
@@ -22,11 +23,12 @@ check (workflow_call: check.yml)
   └─▶ build-archives (ubuntu-latest)
         ├─▶ package-linux   (ubuntu-latest)   ──┐
         ├─▶ package-windows (windows-latest)  ──┼─▶ publish (ubuntu-latest)
-        └─▶ package-macos   (macos-15)        ──┘     └─▶ update-homebrew-tap (ubuntu-latest, tags only)
+        └─▶ package-macos   (macos-15)        ──┘     ├─▶ update-homebrew-tap (ubuntu-latest, tags only)
+                                                      └─▶ publish-docker      (ubuntu-latest, push on tags only)
 ```
 
 Workflow permissions default to `contents: read`; only `publish` requests
-`contents: write`.
+`contents: write` and only `publish-docker` requests `packages: write`.
 
 - **`check`** — calls `.github/workflows/check.yml` (`workflow_call`). If the
   test gate fails, nothing is built or published.
@@ -65,6 +67,18 @@ Workflow permissions default to `contents: read`; only `publish` requests
   using the release version and `darwin_arm64.tar.gz` SHA-256 from `SHA256SUMS`,
   checks syntax with `ruby -wc`, and commits and pushes `Formula/obelo.rb` to
   `goozakdev/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is set.
+- **`publish-docker`** (`ubuntu-latest`) — builds `docker/Dockerfile` for
+  `linux/amd64` with BuildKit secrets (reusing the same release signing and
+  metadata secrets as `build-archives`), stamps `VERSION` into
+  `internal/server.Version`, verifies the loaded image (`linux/amd64` platform,
+  real SPA bundle, `/api/v1/server` version + `features.tailscale`, and all
+  bundled plugins installing at boot), and on `v*` tag pushes logs into
+  `ghcr.io` with `GITHUB_TOKEN` (`packages: write`) and pushes
+  `ghcr.io/goozakdev/obelo-server:<version>` plus `:latest` (skipping `:latest`
+  for prerelease versions containing `-`). On `workflow_dispatch`, it builds and
+  verifies the image without pushing. Make sure the `obelo-server` GHCR package
+  grants Actions **Write** access to `goozakdev/obelo-server` in package
+  settings.
 
 ### Published artifacts
 
