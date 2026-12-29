@@ -14,6 +14,7 @@
 ;
 ; Build parameters passed by scripts/package-windows-installer.ps1:
 ;   /DMyAppVersion=<version>               (no leading "v", e.g. 0.2.0)
+;   /DMyArch=amd64|arm64                   (target Windows architecture, default amd64)
 ;   /DMyStageDir=<path-to-staged-files>    (obelo.exe, obelo-tray.exe, ffmpeg.exe,
 ;                                           ffprobe.exe, LICENSE, README.md,
 ;                                           FFMPEG-LICENSE.txt, FFMPEG-SOURCE.txt,
@@ -30,6 +31,9 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0-dev"
 #endif
+#ifndef MyArch
+  #define MyArch "amd64"
+#endif
 #ifndef MyStageDir
   #define MyStageDir "..\..\dist\windows-stage"
 #endif
@@ -37,7 +41,7 @@
   #define MyOutputDir "..\..\dist"
 #endif
 #ifndef MyOutputBaseFilename
-  #define MyOutputBaseFilename "obelo_" + MyAppVersion + "_windows_amd64_setup"
+  #define MyOutputBaseFilename "obelo_" + MyAppVersion + "_windows_" + MyArch + "_setup"
 #endif
 #ifndef MyIconPath
   #define MyIconPath "..\assets\obelo.ico"
@@ -81,8 +85,15 @@ VersionInfoDescription={#MyAppName} Installer
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyNumericVersion}
 VersionInfoProductTextVersion={#MyAppVersion}
+#if MyArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#elif MyArch == "amd64"
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#else
+  #error "Unsupported MyArch (expected amd64 or arm64)"
+#endif
 MinVersion=10.0
 DefaultDirName={autopf}\Obelo
 DefaultGroupName={#MyAppName}

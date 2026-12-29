@@ -1,6 +1,6 @@
 # macOS Native Menu Bar App (`Obelo Server.app`)
 
-Native Swift/AppKit menu bar wrapper for Obelo Server on macOS 13.0+ (Apple Silicon `arm64`).
+Native Swift/AppKit menu bar wrapper for Obelo Server on macOS 13.0+ (Apple Silicon `arm64` and Intel `amd64` / `x86_64`).
 
 ## Layout
 
@@ -21,8 +21,8 @@ Obelo Server.app/
     ├── MacOS/
     │   ├── Obelo Server                (built from ObeloServerApp)
     │   ├── obelo                       (Go server binary)
-    │   ├── ffmpeg                      (bundled static arm64 ffmpeg)
-    │   └── ffprobe                     (bundled static arm64 ffprobe)
+    │   ├── ffmpeg                      (bundled static ffmpeg for target arch)
+    │   └── ffprobe                     (bundled static ffprobe for target arch)
     └── Resources/
         ├── AppIcon.icns                (from packaging/assets/AppIcon.icns)
         ├── MenuBarIconTemplate.png     (from packaging/assets/)
@@ -51,32 +51,43 @@ Placing `obelo`, `ffmpeg`, and `ffprobe` side-by-side inside `Contents/MacOS/` a
 cd packaging/macos/ObeloServerApp
 swift test
 swift build -c release --arch arm64
+swift build -c release --arch x86_64
 ```
 
 Locate the built release executable portably across SwiftPM versions via:
 
 ```sh
 "$(swift build -c release --arch arm64 --show-bin-path)/ObeloServerApp"
+"$(swift build -c release --arch x86_64 --show-bin-path)/ObeloServerApp"
 ```
 
 (copied to `Obelo Server.app/Contents/MacOS/Obelo Server` during bundle assembly).
 
 ## Packaging a `.dmg`
 
-`scripts/package-macos-dmg.sh` builds `ObeloServerApp`, assembles `Obelo Server.app`,
+`scripts/package-macos-dmg.sh` builds `ObeloServerApp` for the target architecture
+(`arm64` → Swift `arm64`, `amd64` → Swift `x86_64`), assembles `Obelo Server.app`,
 optionally signs inside-out with an ephemeral keychain, creates
-`obelo_<version>_darwin_arm64.dmg` (via `create-dmg`, or `hdiutil` locally when
+`obelo_<version>_darwin_<arch>.dmg` (via `create-dmg`, or `hdiutil` locally when
 `OBELO_ALLOW_HDIUTIL_FALLBACK=1`), and signs, notarizes, staples, and verifies the `.dmg`
-when all five `OBELO_APPLE_*` secrets are set:
+when all five `OBELO_APPLE_*` secrets are set.
+
+The target architecture is auto-detected from the archive filename (`*_darwin_amd64*`
+selects `amd64`, otherwise `arm64`), or can be set explicitly via the optional 4th
+argument (`arm64` or `amd64`) or `OBELO_DARWIN_ARCH`:
 
 ```sh
-# From a darwin release tarball produced by scripts/package-release.sh:
+# From darwin release tarballs produced by scripts/package-release.sh:
 scripts/package-macos-dmg.sh 0.2.0 dist/obelo_0.2.0_darwin_arm64.tar.gz dist
+scripts/package-macos-dmg.sh 0.2.0 dist/obelo_0.2.0_darwin_amd64.tar.gz dist
+
+# Explicit arch argument (useful when passing a payload directory or bare binary):
+scripts/package-macos-dmg.sh 0.2.0 dist/payload-dir dist amd64
 
 # Local dry-run without create-dmg installed:
 OBELO_ALLOW_HDIUTIL_FALLBACK=1 \
   scripts/package-macos-dmg.sh 0.2.0 dist/obelo_0.2.0_darwin_arm64.tar.gz dist
 
-# Run the packaging self-test:
+# Run the packaging self-test (covers both arm64 and amd64):
 scripts/test-package-macos-dmg.sh
 ```

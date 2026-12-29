@@ -1,20 +1,26 @@
 #!/bin/sh
 # Build, optionally sign/notarize/staple, and package Obelo Server.app into a macOS .dmg.
 #
-#   usage: scripts/package-macos-dmg.sh <version> <darwin-archive-or-dir> <out-dir>
+#   usage: scripts/package-macos-dmg.sh <version> <darwin-archive-or-dir> <out-dir> [arch]
 #
 # Writes:
-#   <out-dir>/obelo_<version>_darwin_arm64.dmg
+#   <out-dir>/obelo_<version>_darwin_<arch>.dmg
 #
 # <version> has no leading "v" (e.g. 0.2.0 or 0.0.0-dev).
 #
+# [arch] is optional ("arm64" or "amd64"). Precedence:
+#   1. 4th positional argument [arch]
+#   2. OBELO_DARWIN_ARCH environment variable
+#   3. Auto-detected from <darwin-archive-or-dir> filename (*_darwin_amd64* -> amd64,
+#      otherwise arm64)
+#
 # <darwin-archive-or-dir> may be any of:
 #   1. The darwin release tarball produced by scripts/package-release.sh
-#      (obelo_<version>_darwin_arm64.tar.gz), which already holds obelo, ffmpeg,
+#      (obelo_<version>_darwin_<arch>.tar.gz), which already holds obelo, ffmpeg,
 #      ffprobe, LICENSE, README.md, FFMPEG-LICENSE.txt, FFMPEG-VERSIONS.txt, and
 #      FFMPEG-SOURCE.txt.
 #   2. A directory already containing those 8 files.
-#   3. A bare executable obelo darwin/arm64 binary when PACKAGE_FFMPEG_DARWIN_DIR
+#   3. A bare executable obelo darwin/<arch> binary when PACKAGE_FFMPEG_DARWIN_DIR
 #      points to the Martin Riedl FFmpeg 9.0.2 inputs directory (matching
 #      scripts/package-release.sh).
 #
@@ -33,6 +39,7 @@
 #               ephemeral keychain on exit.
 #
 # Optional environment overrides:
+#   OBELO_DARWIN_ARCH              target Go arch ("arm64" or "amd64") when [arch] is omitted
 #   OBELO_MACOS_WRAPPER_BIN        prebuilt ObeloServerApp executable (skips swift build)
 #   OBELO_BUILD_VERSION            override CFBundleVersion (default: numeric prefix of <version>)
 #   CREATE_DMG                     path to create-dmg (default: create-dmg on PATH)
@@ -43,14 +50,42 @@
 #                                  and skip Apple timestamping/notarization/stapling.
 set -eu
 
-if [ $# -ne 3 ]; then
-  echo "usage: $0 <version> <darwin-archive-or-dir> <out-dir>" >&2
+if [ $# -lt 3 ] || [ $# -gt 4 ]; then
+  echo "usage: $0 <version> <darwin-archive-or-dir> <out-dir> [arch]" >&2
   exit 2
 fi
 
 version=$1
 input_path=$2
 out_dir=$3
+
+if [ $# -eq 4 ]; then
+  arch=$4
+elif [ -n "${OBELO_DARWIN_ARCH:-}" ]; then
+  arch=$OBELO_DARWIN_ARCH
+else
+  case "$(basename -- "$input_path")" in
+    *_darwin_amd64*)
+      arch=amd64
+      ;;
+    *)
+      arch=arm64
+      ;;
+  esac
+fi
+
+case "$arch" in
+  arm64)
+    swift_arch=arm64
+    ;;
+  amd64)
+    swift_arch=x86_64
+    ;;
+  *)
+    echo "package-macos-dmg: unsupported arch '$arch' (expected arm64 or amd64)" >&2
+    exit 2
+    ;;
+esac
 
 if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+(\.[0-9]+){1,2}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
   echo "package-macos-dmg: invalid version '$version' (expected semver without leading 'v', e.g. 0.2.0 or 0.0.0-dev)" >&2
@@ -238,25 +273,34 @@ else
         exit 2
       fi
       ffmpeg_dir=$(CDPATH= cd -- "$PACKAGE_FFMPEG_DARWIN_DIR" && pwd)
-      for f in martin-riedl-9.0.2-macos-arm64-ffmpeg.zip martin-riedl-9.0.2-macos-arm64-ffprobe.zip \
-               martin-riedl-9.0.2-macos-arm64-versions.txt ffmpeg-9.0.2.tar.xz; do
+      ffmpeg_zip="martin-riedl-9.0.2-macos-${arch}-ffmpeg.zip"
+      ffprobe_zip="martin-riedl-9.0.2-macos-${arch}-ffprobe.zip"
+      ffmpeg_versions="martin-riedl-9.0.2-macos-${arch}-versions.txt"
+      for f in "$ffmpeg_zip" "$ffprobe_zip" "$ffmpeg_versions" ffmpeg-9.0.2.tar.xz; do
         if [ ! -f "$ffmpeg_dir/$f" ]; then
           echo "ERROR: PACKAGE_FFMPEG_DARWIN_DIR ($ffmpeg_dir) is missing $f" >&2
           exit 2
         fi
       done
+      if [ "$arch" = "arm64" ]; then
+        ffmpeg_build_id="1789931890_9.0.2"
+        ffmpeg_mirror_tag="ci-ffmpeg-9.0.2-macos-arm64"
+      else
+        ffmpeg_build_id="1789931006_9.0.2"
+        ffmpeg_mirror_tag="ci-ffmpeg-9.0.2-macos-amd64"
+      fi
       payload_dir="$tmp/payload"
       mkdir -p "$payload_dir"
       cp -f "$input_path" "$payload_dir/obelo"
       chmod 755 "$payload_dir/obelo"
       cp -f "$repo_root/LICENSE" "$repo_root/README.md" "$payload_dir/"
-      unzip -j -q "$ffmpeg_dir/martin-riedl-9.0.2-macos-arm64-ffmpeg.zip" ffmpeg -d "$payload_dir"
-      unzip -j -q "$ffmpeg_dir/martin-riedl-9.0.2-macos-arm64-ffprobe.zip" ffprobe -d "$payload_dir"
+      unzip -j -q "$ffmpeg_dir/$ffmpeg_zip" ffmpeg -d "$payload_dir"
+      unzip -j -q "$ffmpeg_dir/$ffprobe_zip" ffprobe -d "$payload_dir"
       chmod 755 "$payload_dir/ffmpeg" "$payload_dir/ffprobe"
       tar -xJOf "$ffmpeg_dir/ffmpeg-9.0.2.tar.xz" ffmpeg-9.0.2/COPYING.GPLv3 > "$payload_dir/FFMPEG-LICENSE.txt"
-      cp -f "$ffmpeg_dir/martin-riedl-9.0.2-macos-arm64-versions.txt" "$payload_dir/FFMPEG-VERSIONS.txt"
-      cat > "$payload_dir/FFMPEG-SOURCE.txt" <<'SRC'
-ffmpeg and ffprobe in this archive are unmodified FFmpeg 9.0.2 builds (macOS arm64,
+      cp -f "$ffmpeg_dir/$ffmpeg_versions" "$payload_dir/FFMPEG-VERSIONS.txt"
+      cat > "$payload_dir/FFMPEG-SOURCE.txt" <<SRC
+ffmpeg and ffprobe in this archive are unmodified FFmpeg 9.0.2 builds (macOS ${arch},
 static, GPL v3: --enable-gpl --enable-version3) made by Martin Riedl's build server.
 FFmpeg is licensed under the GPL; the license text is in FFMPEG-LICENSE.txt. Obelo
 runs them as separate programs. The libraries linked in, with their versions, are
@@ -264,15 +308,15 @@ listed in FFMPEG-VERSIONS.txt. If this archive was signed, ffmpeg and ffprobe ca
 Obelo's signature instead of the builder's; the code is otherwise unchanged.
 
 Corresponding source:
-  Build               https://ffmpeg.martin-riedl.de/info/detail/macos/arm64/1789931890_9.0.2
+  Build               https://ffmpeg.martin-riedl.de/info/detail/macos/${arch}/${ffmpeg_build_id}
   FFmpeg 9.0.2        https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
   Build script        https://git.martin-riedl.de/ffmpeg/build-script
                       commit 6a611e19870e197bc37c6e4c7fccddebd3715466 (Apache-2.0),
                       which pins every library listed in FFMPEG-VERSIONS.txt
 
 The original build zips, the FFmpeg source tarball and a snapshot of the build script
-are also attached to the project release "ci-ffmpeg-9.0.2-macos-arm64":
-  https://github.com/goozakdev/obelo-server/releases/tag/ci-ffmpeg-9.0.2-macos-arm64
+are also attached to the project release "${ffmpeg_mirror_tag}":
+  https://github.com/goozakdev/obelo-server/releases/tag/${ffmpeg_mirror_tag}
 SRC
       ;;
   esac
@@ -311,11 +355,11 @@ else
   swift_pkg_dir="$repo_root/packaging/macos/ObeloServerApp"
   (
     cd "$swift_pkg_dir"
-    swift build -c release --arch arm64
+    swift build -c release --arch "$swift_arch"
   )
   swift_bin_dir=$(
     cd "$swift_pkg_dir"
-    swift build -c release --arch arm64 --show-bin-path
+    swift build -c release --arch "$swift_arch" --show-bin-path
   )
   wrapper_bin="$swift_bin_dir/ObeloServerApp"
   if [ ! -f "$wrapper_bin" ] || [ ! -x "$wrapper_bin" ]; then
@@ -435,8 +479,8 @@ if [ "$signing_enabled" -eq 1 ]; then
   codesign --verify --deep --strict --verbose=2 "$app_path"
 fi
 
-# Step 4: Create obelo_<version>_darwin_arm64.dmg.
-dmg_name="obelo_${version}_darwin_arm64.dmg"
+# Step 4: Create obelo_<version>_darwin_<arch>.dmg.
+dmg_name="obelo_${version}_darwin_${arch}.dmg"
 tmp_dmg="$tmp/$dmg_name"
 dmg_src="$tmp/dmg-src"
 mkdir -p "$dmg_src"

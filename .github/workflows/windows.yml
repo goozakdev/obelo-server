@@ -107,6 +107,38 @@ jobs:
             Remove-Item -LiteralPath $trayExe -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Cross-compile Windows arm64 server and GUI tray
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sysoPath = "cmd\obelo-tray\rsrc_windows_arm64.syso"
+          $trayExe = Join-Path $env:RUNNER_TEMP "obelo-tray-arm64.exe"
+          $serverExe = Join-Path $env:RUNNER_TEMP "obelo-arm64.exe"
+          try {
+            & go run ./cmd/obelo-tray/genrsrc --version 0.0.0-dev --arch arm64 --out $sysoPath
+            if ($LASTEXITCODE -ne 0) { throw "genrsrc (arm64) failed with exit code $LASTEXITCODE" }
+            $env:CGO_ENABLED = "0"
+            $env:GOOS = "windows"
+            $env:GOARCH = "arm64"
+            & go build -ldflags "-H=windowsgui" -o $trayExe ./cmd/obelo-tray
+            if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/obelo-tray (arm64) failed with exit code $LASTEXITCODE" }
+            if (-not (Test-Path -LiteralPath $trayExe -PathType Leaf) -or (Get-Item -LiteralPath $trayExe).Length -le 0) {
+              throw "Expected non-empty $trayExe"
+            }
+            & go build -tags tailscale -o $serverExe ./cmd/obelo
+            if ($LASTEXITCODE -ne 0) { throw "go build -tags tailscale ./cmd/obelo (arm64) failed with exit code $LASTEXITCODE" }
+            if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf) -or (Get-Item -LiteralPath $serverExe).Length -le 0) {
+              throw "Expected non-empty $serverExe"
+            }
+          } finally {
+            Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
+            Remove-Item Env:GOOS -ErrorAction SilentlyContinue
+            Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $sysoPath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $trayExe -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $serverExe -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Validate Windows installer script (PowerShell AST)
         shell: pwsh
         run: |

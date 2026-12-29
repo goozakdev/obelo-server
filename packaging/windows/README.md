@@ -1,8 +1,9 @@
 # Windows Installer (`packaging/windows`)
 
-Inno Setup 6 installer for **Obelo Server** (`x64compatible`, Windows 10+),
-supporting both a desktop-friendly **Basic Install (System Tray App)** and a
-headless **Advanced Install (Windows Service)**.
+Inno Setup 6 installer for **Obelo Server** (`windows_amd64` via `x64compatible`
+and `windows_arm64` via native `arm64`, Windows 10+), supporting both a
+desktop-friendly **Basic Install (System Tray App)** and a headless **Advanced
+Install (Windows Service)**.
 
 ## Installation Modes
 
@@ -76,28 +77,40 @@ Prerequisites: [Go](https://go.dev/) and
 `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`).
 
 ```powershell
-# Using the Windows release zip produced by scripts/package-release.sh:
+# Using the Windows amd64 release zip produced by scripts/package-release.sh
+# (-Arch defaults to amd64):
 pwsh -File scripts/package-windows-installer.ps1 `
   -Version 0.2.0 `
+  -Arch amd64 `
   -ArchivePath dist\obelo_0.2.0_windows_amd64.zip `
+  -OutDir dist
+
+# Using the Windows arm64 release zip produced by scripts/package-release.sh:
+pwsh -File scripts/package-windows-installer.ps1 `
+  -Version 0.2.0 `
+  -Arch arm64 `
+  -ArchivePath dist\obelo_0.2.0_windows_arm64.zip `
   -OutDir dist
 
 # Or using an already-extracted directory and a pre-built obelo-tray.exe:
 pwsh -File scripts/package-windows-installer.ps1 `
   -Version 0.2.0 `
+  -Arch amd64 `
   -ArchivePath dist\obelo_0.2.0_windows_amd64 `
   -TrayBinaryPath dist\obelo-tray.exe `
   -OutDir dist
 ```
 
-Output: `dist\obelo_<version>_windows_amd64_setup.exe`.
+Outputs:
+- `dist\obelo_<version>_windows_amd64_setup.exe` (`-Arch amd64`, default; `ArchitecturesAllowed=x64compatible`)
+- `dist\obelo_<version>_windows_arm64_setup.exe` (`-Arch arm64`; `ArchitecturesAllowed=arm64`)
 
 ## Silent / Unattended Install
 
 ```powershell
-# Basic (System Tray) silent install:
+# Basic (System Tray) silent install (replace amd64 with arm64 on Windows ARM64):
 .\obelo_0.2.0_windows_amd64_setup.exe /VERYSILENT /NORESTART /INSTALLMODE=basic
 
-# Advanced (Windows Service) silent install:
+# Advanced (Windows Service) silent install (replace amd64 with arm64 on Windows ARM64):
 .\obelo_0.2.0_windows_amd64_setup.exe /VERYSILENT /NORESTART /INSTALLMODE=service
 ```

@@ -8,10 +8,12 @@
 #   4. create-dmg CLI flags via a shim executable.
 #   5. End-to-end unsigned .app + .dmg build using the real Swift Obelo Server binary
 #      and a mock darwin release tarball, mounting and inspecting the resulting .dmg.
-#   6. Bare obelo binary + PACKAGE_FFMPEG_DARWIN_DIR input mode.
+#   6. Bare obelo binary + PACKAGE_FFMPEG_DARWIN_DIR input mode (arm64 and amd64).
 #   7. End-to-end inside-out codesign + ephemeral keychain + .dmg signing +
 #      keychain cleanup verification using a temporary self-signed code-signing cert
 #      and OBELO_APPLE_SKIP_NOTARIZE=1.
+#   8. darwin/amd64 support: filename auto-detection with real Swift x86_64 build,
+#      explicit 4th [arch] argument, and OBELO_DARWIN_ARCH override.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -47,6 +49,19 @@ expect_fail() {
   fi
 }
 
+expect_exit() {
+  want_rc=$1
+  desc=$2
+  shift 2
+  out_file="$tmpdir/last-err.txt"
+  got_rc=0
+  "$@" >"$out_file" 2>&1 || got_rc=$?
+  if [ "$got_rc" -ne "$want_rc" ]; then
+    cat "$out_file" >&2
+    fail "$desc (expected exit $want_rc, got $got_rc)"
+  fi
+}
+
 assert_contains() {
   file=$1
   needle=$2
@@ -63,17 +78,23 @@ assert_contains() {
 unset OBELO_APPLE_P12_BASE64 OBELO_APPLE_P12_PASSWORD \
       OBELO_APPLE_API_KEY_P8_BASE64 OBELO_APPLE_API_KEY_ID \
       OBELO_APPLE_API_ISSUER_ID OBELO_APPLE_SKIP_NOTARIZE \
-      OBELO_MACOS_WRAPPER_BIN OBELO_BUILD_VERSION \
+      OBELO_DARWIN_ARCH OBELO_MACOS_WRAPPER_BIN OBELO_BUILD_VERSION \
       CREATE_DMG OBELO_DMG_TOOL OBELO_ALLOW_HDIUTIL_FALLBACK \
       OBELO_CREATE_DMG_SKIP_JENKINS PACKAGE_FFMPEG_DARWIN_DIR
 
 echo "==> 1. POSIX shell syntax check"
 sh -n "$pkg_script"
 
-echo "==> 2. Argument, version, and input validation"
-expect_fail "no args" "$pkg_script"
-expect_fail "too few args" "$pkg_script" 0.2.0 "$tmpdir"
-expect_fail "too many args" "$pkg_script" 0.2.0 "$tmpdir" "$tmpdir/out" extra
+echo "==> 2. Argument, version, arch, and input validation"
+expect_exit 2 "no args" "$pkg_script"
+expect_exit 2 "too few args" "$pkg_script" 0.2.0 "$tmpdir"
+expect_exit 2 "too many args" "$pkg_script" 0.2.0 "$tmpdir" "$tmpdir/out" arm64 extra
+expect_exit 2 "invalid arch positional arg" "$pkg_script" 0.2.0 "$tmpdir" "$tmpdir/out" x86_64
+assert_contains "$tmpdir/last-err.txt" "unsupported arch" "invalid arch error message"
+expect_exit 2 "empty arch positional arg" "$pkg_script" 0.2.0 "$tmpdir" "$tmpdir/out" ""
+expect_exit 2 "invalid OBELO_DARWIN_ARCH" \
+  env OBELO_DARWIN_ARCH=386 "$pkg_script" 0.2.0 "$tmpdir" "$tmpdir/out"
+assert_contains "$tmpdir/last-err.txt" "unsupported arch" "invalid OBELO_DARWIN_ARCH error message"
 expect_fail "empty version" "$pkg_script" "" "$tmpdir" "$tmpdir/out"
 expect_fail "leading v version" "$pkg_script" "v0.2.0" "$tmpdir" "$tmpdir/out"
 expect_fail "non-semver version" "$pkg_script" "latest" "$tmpdir" "$tmpdir/out"
@@ -237,23 +258,61 @@ chmod 755 "$real_wrapper"
 hdiutil detach "$mounted_dir" >/dev/null
 mounted_dir=""
 
-echo "==> 6. Bare obelo binary + PACKAGE_FFMPEG_DARWIN_DIR input mode"
+echo "==> 6. Bare obelo binary + PACKAGE_FFMPEG_DARWIN_DIR input mode (arm64 and amd64)"
 ffmpeg_inputs="$tmpdir/ffmpeg-inputs"
 mkdir -p "$ffmpeg_inputs/work/ffmpeg-9.0.2"
 cp -f "$tmpdir/macho-stub" "$ffmpeg_inputs/work/ffmpeg"
 cp -f "$tmpdir/macho-stub" "$ffmpeg_inputs/work/ffprobe"
 (cd "$ffmpeg_inputs/work" && zip -q "$ffmpeg_inputs/martin-riedl-9.0.2-macos-arm64-ffmpeg.zip" ffmpeg)
 (cd "$ffmpeg_inputs/work" && zip -q "$ffmpeg_inputs/martin-riedl-9.0.2-macos-arm64-ffprobe.zip" ffprobe)
-printf 'ffmpeg 9.0.2 mock\n' > "$ffmpeg_inputs/martin-riedl-9.0.2-macos-arm64-versions.txt"
+printf 'ffmpeg 9.0.2 arm64 mock\n' > "$ffmpeg_inputs/martin-riedl-9.0.2-macos-arm64-versions.txt"
 printf 'GPLv3 mock license\n' > "$ffmpeg_inputs/work/ffmpeg-9.0.2/COPYING.GPLv3"
 tar -C "$ffmpeg_inputs/work" -cJf "$ffmpeg_inputs/ffmpeg-9.0.2.tar.xz" ffmpeg-9.0.2/COPYING.GPLv3
 
+# Also stage a shim that captures FFMPEG-SOURCE.txt from the staged app bundle.
+bare_src_capture="$tmpdir/bare-ffmpeg-source.txt"
+cat > "$tmpdir/fake-create-dmg-capture-src" <<EOF
+#!/bin/sh
+set -eu
+prev=""
+last=""
+for arg in "\$@"; do
+  prev=\$last
+  last=\$arg
+done
+cp -f "\$last/Obelo Server.app/Contents/Resources/FFMPEG-SOURCE.txt" "$bare_src_capture"
+printf 'FAKE_DMG' > "\$prev"
+EOF
+chmod 755 "$tmpdir/fake-create-dmg-capture-src"
+
 PACKAGE_FFMPEG_DARWIN_DIR="$ffmpeg_inputs" \
 OBELO_MACOS_WRAPPER_BIN="$real_wrapper" \
-CREATE_DMG="$tmpdir/fake-create-dmg" \
+CREATE_DMG="$tmpdir/fake-create-dmg-capture-src" \
   "$pkg_script" 0.0.0-dev "$tmpdir/macho-stub" "$tmpdir/out-bare"
 
-[ -f "$tmpdir/out-bare/obelo_0.0.0-dev_darwin_arm64.dmg" ] || fail "bare-binary dmg not created"
+[ -f "$tmpdir/out-bare/obelo_0.0.0-dev_darwin_arm64.dmg" ] || fail "bare-binary arm64 dmg not created"
+assert_contains "$bare_src_capture" "1789931890_9.0.2" "arm64 FFMPEG-SOURCE build id"
+assert_contains "$bare_src_capture" "ci-ffmpeg-9.0.2-macos-arm64" "arm64 FFMPEG-SOURCE mirror tag"
+
+# Compile a genuine x86_64 Mach-O stub and stage amd64 FFmpeg inputs.
+cc -arch x86_64 -O2 "$tmpdir/stub.c" -o "$tmpdir/macho-stub-x86_64"
+chmod 755 "$tmpdir/macho-stub-x86_64"
+mkdir -p "$ffmpeg_inputs/work-amd64"
+cp -f "$tmpdir/macho-stub-x86_64" "$ffmpeg_inputs/work-amd64/ffmpeg"
+cp -f "$tmpdir/macho-stub-x86_64" "$ffmpeg_inputs/work-amd64/ffprobe"
+(cd "$ffmpeg_inputs/work-amd64" && zip -q "$ffmpeg_inputs/martin-riedl-9.0.2-macos-amd64-ffmpeg.zip" ffmpeg)
+(cd "$ffmpeg_inputs/work-amd64" && zip -q "$ffmpeg_inputs/martin-riedl-9.0.2-macos-amd64-ffprobe.zip" ffprobe)
+printf 'ffmpeg 9.0.2 amd64 mock\n' > "$ffmpeg_inputs/martin-riedl-9.0.2-macos-amd64-versions.txt"
+
+PACKAGE_FFMPEG_DARWIN_DIR="$ffmpeg_inputs" \
+OBELO_MACOS_WRAPPER_BIN="$tmpdir/macho-stub-x86_64" \
+CREATE_DMG="$tmpdir/fake-create-dmg-capture-src" \
+  "$pkg_script" 0.0.0-dev "$tmpdir/macho-stub-x86_64" "$tmpdir/out-bare-amd64" amd64
+
+[ -f "$tmpdir/out-bare-amd64/obelo_0.0.0-dev_darwin_amd64.dmg" ] || fail "bare-binary amd64 dmg not created"
+assert_contains "$bare_src_capture" "1789931006_9.0.2" "amd64 FFMPEG-SOURCE build id"
+assert_contains "$bare_src_capture" "ci-ffmpeg-9.0.2-macos-amd64" "amd64 FFMPEG-SOURCE mirror tag"
+assert_contains "$bare_src_capture" "macos/amd64/1789931006_9.0.2" "amd64 FFMPEG-SOURCE build URL"
 
 echo "==> 7. Self-signed codesign + ephemeral keychain + .dmg signing + cleanup verification"
 keychains_before=$(security list-keychains -d user)
@@ -341,5 +400,69 @@ done
 
 hdiutil detach "$mounted_dir" >/dev/null
 mounted_dir=""
+
+echo "==> 8. darwin/amd64 auto-detection (real Swift x86_64 build), explicit arg, and env override"
+mock_amd64_name="obelo_0.2.0-rc.1_darwin_amd64"
+mock_amd64_stage="$tmpdir/mock-stage-amd64/$mock_amd64_name"
+mkdir -p "$mock_amd64_stage"
+cp -f "$tmpdir/macho-stub-x86_64" "$mock_amd64_stage/obelo"
+cp -f "$tmpdir/macho-stub-x86_64" "$mock_amd64_stage/ffmpeg"
+cp -f "$tmpdir/macho-stub-x86_64" "$mock_amd64_stage/ffprobe"
+chmod 755 "$mock_amd64_stage/obelo" "$mock_amd64_stage/ffmpeg" "$mock_amd64_stage/ffprobe"
+cp -f "$repo_root/LICENSE" "$repo_root/README.md" "$mock_amd64_stage/"
+printf 'GNU GENERAL PUBLIC LICENSE Version 3\n' > "$mock_amd64_stage/FFMPEG-LICENSE.txt"
+printf 'ffmpeg 9.0.2\n' > "$mock_amd64_stage/FFMPEG-VERSIONS.txt"
+printf 'Martin Riedl FFmpeg 9.0.2 amd64 source info\n' > "$mock_amd64_stage/FFMPEG-SOURCE.txt"
+
+mock_amd64_tar="$tmpdir/$mock_amd64_name.tar.gz"
+tar -C "$tmpdir/mock-stage-amd64" -czf "$mock_amd64_tar" "$mock_amd64_name"
+
+# 8a. Auto-detect amd64 from archive filename and build the real x86_64 Swift wrapper.
+OBELO_ALLOW_HDIUTIL_FALLBACK=1 \
+  "$pkg_script" 0.2.0-rc.1 "$mock_amd64_tar" "$tmpdir/out-amd64-auto"
+
+amd64_dmg="$tmpdir/out-amd64-auto/obelo_0.2.0-rc.1_darwin_amd64.dmg"
+[ -f "$amd64_dmg" ] || fail "auto-detected amd64 dmg missing: $amd64_dmg"
+
+mounted_dir="$tmpdir/mnt-amd64"
+mkdir -p "$mounted_dir"
+hdiutil attach -nobrowse -readonly -mountpoint "$mounted_dir" "$amd64_dmg" >/dev/null
+
+amd64_app="$mounted_dir/Obelo Server.app"
+[ -d "$amd64_app" ] || fail "Obelo Server.app missing inside amd64 dmg"
+amd64_wrapper_desc=$(file "$amd64_app/Contents/MacOS/Obelo Server")
+case "$amd64_wrapper_desc" in
+  *"Mach-O 64-bit executable x86_64"*) ;;
+  *) fail "Obelo Server binary is not x86_64 Mach-O: $amd64_wrapper_desc" ;;
+esac
+real_wrapper_x86_64="$tmpdir/ObeloServerApp-real-x86_64"
+cp -f "$amd64_app/Contents/MacOS/Obelo Server" "$real_wrapper_x86_64"
+chmod 755 "$real_wrapper_x86_64"
+
+hdiutil detach "$mounted_dir" >/dev/null
+mounted_dir=""
+
+# 8b. Explicit 4th [arch] argument on a generic directory name (not containing _darwin_amd64).
+generic_payload="$tmpdir/generic-payload"
+cp -Rp "$mock_amd64_stage" "$generic_payload"
+
+CREATE_DMG="$tmpdir/fake-create-dmg" \
+OBELO_MACOS_WRAPPER_BIN="$real_wrapper_x86_64" \
+  "$pkg_script" 0.2.0 "$generic_payload" "$tmpdir/out-amd64-arg" amd64
+[ -f "$tmpdir/out-amd64-arg/obelo_0.2.0_darwin_amd64.dmg" ] || fail "explicit 4th arg amd64 dmg not created"
+
+# 8c. OBELO_DARWIN_ARCH=amd64 env override on a generic directory name.
+OBELO_DARWIN_ARCH=amd64 \
+CREATE_DMG="$tmpdir/fake-create-dmg" \
+OBELO_MACOS_WRAPPER_BIN="$real_wrapper_x86_64" \
+  "$pkg_script" 0.2.0 "$generic_payload" "$tmpdir/out-amd64-env"
+[ -f "$tmpdir/out-amd64-env/obelo_0.2.0_darwin_amd64.dmg" ] || fail "OBELO_DARWIN_ARCH=amd64 dmg not created"
+
+# 8d. Explicit 4th [arch] argument takes precedence over OBELO_DARWIN_ARCH and filename.
+OBELO_DARWIN_ARCH=arm64 \
+CREATE_DMG="$tmpdir/fake-create-dmg" \
+OBELO_MACOS_WRAPPER_BIN="$real_wrapper_x86_64" \
+  "$pkg_script" 0.2.0 "$mock_tar" "$tmpdir/out-amd64-precedence" amd64
+[ -f "$tmpdir/out-amd64-precedence/obelo_0.2.0_darwin_amd64.dmg" ] || fail "explicit 4th arg did not override env/filename"
 
 echo "PASS: all package-macos-dmg.sh checks succeeded"

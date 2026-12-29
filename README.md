@@ -80,11 +80,12 @@ for every release on
 Docker remains equally supported — see
 [Quick start with Docker](#quick-start-with-docker) below.
 
-### Windows (x86-64)
+### Windows (x86-64 & ARM64)
 
-Download **`obelo_<version>_windows_amd64_setup.exe`** from
+Download **`obelo_<version>_windows_amd64_setup.exe`** (x86-64) or
+**`obelo_<version>_windows_arm64_setup.exe`** (ARM64) from
 [GitHub Releases](https://github.com/goozakdev/obelo-server/releases/latest)
-(Windows 10+, x86-64; `ffmpeg.exe` and `ffprobe.exe` are bundled) and run the
+(Windows 10+; `ffmpeg.exe` and `ffprobe.exe` are bundled) and run the
 wizard. Choose between two modes:
 
 - **Basic Install (Default — System Tray App).** Runs Obelo inside your desktop
@@ -108,10 +109,11 @@ upgrades in place while keeping your install mode, data directory, and
 Silent/unattended flags and firewall details live in
 [`packaging/windows/README.md`](./packaging/windows/README.md).
 
-### macOS (Apple Silicon)
+### macOS (Apple Silicon & Intel)
 
 - **Option A — Menu Bar App (`.dmg`).** Download
-  **`obelo_<version>_darwin_arm64.dmg`** from
+  **`obelo_<version>_darwin_arm64.dmg`** (Apple Silicon) or
+  **`obelo_<version>_darwin_amd64.dmg`** (Intel) from
   [GitHub Releases](https://github.com/goozakdev/obelo-server/releases/latest)
   (signed, notarized, and stapled for offline first launch; `ffmpeg` and
   `ffprobe` are bundled). Drag **Obelo Server.app** to `/Applications` and open
@@ -166,10 +168,11 @@ Silent/unattended flags and firewall details live in
 ### Raw archives & Docker
 
 Standalone archives (`obelo_<version>_<os>_<arch>.tar.gz` and
-`obelo_<version>_windows_amd64.zip`) alongside a unified `SHA256SUMS` are
+`obelo_<version>_windows_<arch>.zip`) alongside a unified `SHA256SUMS` are
 published on every
 [GitHub Release](https://github.com/goozakdev/obelo-server/releases/latest) if
-you prefer to supervise the binary yourself. For container deployments, use the
+you prefer to supervise the binary yourself. For container deployments
+(`linux/amd64` and `linux/arm64`), use the
 [Docker quick start](#quick-start-with-docker) right below.
 
 ### Data, logs, and configuration (`obelo.env`)

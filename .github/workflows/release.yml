@@ -1,7 +1,8 @@
 # Pushing a v* tag builds the Obelo release archives, native platform installers
-# (.deb, .rpm, Windows Inno Setup .exe, macOS .dmg), unified SHA256SUMS, attaches
-# them to a GitHub Release, updates goozakdev/homebrew-tap, and pushes the
-# linux/amd64 Docker image to ghcr.io/goozakdev/obelo-server.
+# (.deb, .rpm, Windows Inno Setup .exe for amd64 & arm64, macOS .dmg for arm64 &
+# amd64), unified SHA256SUMS, attaches them to a GitHub Release, updates
+# goozakdev/homebrew-tap, and pushes the multi-arch (linux/amd64 + linux/arm64)
+# Docker image to ghcr.io/goozakdev/obelo-server.
 # workflow_dispatch runs the full build/package/checksum/docker-verify pipeline,
 # uploads all artifacts as a workflow artifact, and publishes nothing. See docs/releasing.md.
 #
@@ -37,19 +38,29 @@ jobs:
       # config key and refuses unknown ones (RCODESIGN_SHA256 broke v0.99.2).
       CODESIGN_TOOL_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
       CODESIGN_TOOL_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
-      # ffmpeg bundled in the Windows zip: BtbN win64 gpl n9.0.2, mirrored unmodified to
-      # the project's ci-ffmpeg-n9.0.2-win64 release (shared with windows.yml).
+      # ffmpeg bundled in the Windows zips: BtbN win64 & winarm64 gpl n9.0.2, mirrored
+      # unmodified to ci-ffmpeg-n9.0.2-win64 (shared with windows.yml) and
+      # ci-ffmpeg-n9.0.2-winarm64.
       FFMPEG_WIN_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-n9.0.2-win64/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
       FFMPEG_WIN_SHA256: a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278
-      # ffmpeg bundled in the darwin/arm64 archive: Martin Riedl macOS arm64 9.0.2
-      # (build 1789931890_9.0.2), mirrored unmodified to the project's
-      # ci-ffmpeg-9.0.2-macos-arm64 release together with the FFmpeg source tarball.
+      FFMPEG_WIN_ARM64_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-n9.0.2-winarm64/ffmpeg-n9.0.2-17-g2a571b6068-winarm64-gpl-9.0.zip
+      FFMPEG_WIN_ARM64_SHA256: 6dcd0626f9f6d6c7323565e57410e9f37ed14a85946ec9ea9caff294ca32f5c0
+      # ffmpeg bundled in the darwin/arm64 and darwin/amd64 archives: Martin Riedl
+      # macOS 9.0.2 builds (arm64 1789931890_9.0.2 and amd64 1789931006_9.0.2), mirrored
+      # unmodified to ci-ffmpeg-9.0.2-macos-arm64 and ci-ffmpeg-9.0.2-macos-amd64
+      # together with the shared FFmpeg 9.0.2 source tarball.
       FFMPEG_MAC_FFMPEG_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/martin-riedl-9.0.2-macos-arm64-ffmpeg.zip
       FFMPEG_MAC_FFMPEG_SHA256: c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924
       FFMPEG_MAC_FFPROBE_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/martin-riedl-9.0.2-macos-arm64-ffprobe.zip
       FFMPEG_MAC_FFPROBE_SHA256: fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6
       FFMPEG_MAC_VERSIONS_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/martin-riedl-9.0.2-macos-arm64-versions.txt
       FFMPEG_MAC_VERSIONS_SHA256: fc92572e752e09b20e7ff28d64fb7096f7bc1a0d589b2e40f17ac91b7fd0ca61
+      FFMPEG_MAC_AMD64_FFMPEG_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-amd64/martin-riedl-9.0.2-macos-amd64-ffmpeg.zip
+      FFMPEG_MAC_AMD64_FFMPEG_SHA256: 7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4
+      FFMPEG_MAC_AMD64_FFPROBE_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-amd64/martin-riedl-9.0.2-macos-amd64-ffprobe.zip
+      FFMPEG_MAC_AMD64_FFPROBE_SHA256: 2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd
+      FFMPEG_MAC_AMD64_VERSIONS_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-amd64/martin-riedl-9.0.2-macos-amd64-versions.txt
+      FFMPEG_MAC_AMD64_VERSIONS_SHA256: 64347e66bb487d52c6a8a43180028dc2a4d1dc0519ec81233d55e2bd59ebd98e
       FFMPEG_MAC_SOURCE_URL: https://github.com/goozakdev/obelo-server/releases/download/ci-ffmpeg-9.0.2-macos-arm64/ffmpeg-9.0.2.tar.xz
       FFMPEG_MAC_SOURCE_SHA256: 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
       OBELO_APPLE_P12_BASE64: ${{ secrets.OBELO_APPLE_P12_BASE64 }}
@@ -106,14 +117,19 @@ jobs:
           test -x "$bin"
           echo "RCODESIGN=$bin" >> "$GITHUB_ENV"
 
-      - name: ffmpeg (Windows bundle)
+      - name: ffmpeg (Windows bundles)
         run: |
           set -eu
           curl -fsSL -o "$RUNNER_TEMP/ffmpeg-win.zip" "$FFMPEG_WIN_URL"
-          echo "$FFMPEG_WIN_SHA256  $RUNNER_TEMP/ffmpeg-win.zip" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/ffmpeg-win-arm64.zip" "$FFMPEG_WIN_ARM64_URL"
+          {
+            echo "$FFMPEG_WIN_SHA256  $RUNNER_TEMP/ffmpeg-win.zip"
+            echo "$FFMPEG_WIN_ARM64_SHA256  $RUNNER_TEMP/ffmpeg-win-arm64.zip"
+          } | sha256sum -c -
           echo "PACKAGE_FFMPEG_ZIP=$RUNNER_TEMP/ffmpeg-win.zip" >> "$GITHUB_ENV"
+          echo "PACKAGE_FFMPEG_WIN_ARM64_ZIP=$RUNNER_TEMP/ffmpeg-win-arm64.zip" >> "$GITHUB_ENV"
 
-      - name: ffmpeg (macOS bundle)
+      - name: ffmpeg (macOS bundles)
         run: |
           set -eu
           d="$RUNNER_TEMP/ffmpeg-mac"
@@ -122,11 +138,17 @@ jobs:
           curl -fsSL -o martin-riedl-9.0.2-macos-arm64-ffmpeg.zip "$FFMPEG_MAC_FFMPEG_URL"
           curl -fsSL -o martin-riedl-9.0.2-macos-arm64-ffprobe.zip "$FFMPEG_MAC_FFPROBE_URL"
           curl -fsSL -o martin-riedl-9.0.2-macos-arm64-versions.txt "$FFMPEG_MAC_VERSIONS_URL"
+          curl -fsSL -o martin-riedl-9.0.2-macos-amd64-ffmpeg.zip "$FFMPEG_MAC_AMD64_FFMPEG_URL"
+          curl -fsSL -o martin-riedl-9.0.2-macos-amd64-ffprobe.zip "$FFMPEG_MAC_AMD64_FFPROBE_URL"
+          curl -fsSL -o martin-riedl-9.0.2-macos-amd64-versions.txt "$FFMPEG_MAC_AMD64_VERSIONS_URL"
           curl -fsSL -o ffmpeg-9.0.2.tar.xz "$FFMPEG_MAC_SOURCE_URL"
           {
             echo "$FFMPEG_MAC_FFMPEG_SHA256  martin-riedl-9.0.2-macos-arm64-ffmpeg.zip"
             echo "$FFMPEG_MAC_FFPROBE_SHA256  martin-riedl-9.0.2-macos-arm64-ffprobe.zip"
             echo "$FFMPEG_MAC_VERSIONS_SHA256  martin-riedl-9.0.2-macos-arm64-versions.txt"
+            echo "$FFMPEG_MAC_AMD64_FFMPEG_SHA256  martin-riedl-9.0.2-macos-amd64-ffmpeg.zip"
+            echo "$FFMPEG_MAC_AMD64_FFPROBE_SHA256  martin-riedl-9.0.2-macos-amd64-ffprobe.zip"
+            echo "$FFMPEG_MAC_AMD64_VERSIONS_SHA256  martin-riedl-9.0.2-macos-amd64-versions.txt"
             echo "$FFMPEG_MAC_SOURCE_SHA256  ffmpeg-9.0.2.tar.xz"
           } | sha256sum -c -
           echo "PACKAGE_FFMPEG_DARWIN_DIR=$d" >> "$GITHUB_ENV"
@@ -136,7 +158,7 @@ jobs:
       - name: Archives
         run: |
           set -eu
-          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
             scripts/package-release.sh "$RELEASE_VERSION" "${target%/*}" "${target#*/}" dist
             export PACKAGE_SKIP_PREBUILD=1
           done
@@ -259,11 +281,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Download Windows archive
+      - name: Download Windows archives
         uses: actions/download-artifact@v4
         with:
           name: archives
-          pattern: "obelo_*_windows_amd64.zip"
+          pattern: "obelo_*_windows_*.zip"
           path: archives
 
       - name: Ensure Inno Setup 6
@@ -276,15 +298,18 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
-      - name: Package Windows installer
+      - name: Package Windows installers (amd64 & arm64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $archive = Join-Path "archives" "obelo_$($env:RELEASE_VERSION)_windows_amd64.zip"
-          & scripts\package-windows-installer.ps1 `
-            -Version $env:RELEASE_VERSION `
-            -ArchivePath $archive `
-            -OutDir "dist-windows"
+          foreach ($arch in @("amd64", "arm64")) {
+            $archive = Join-Path "archives" "obelo_$($env:RELEASE_VERSION)_windows_${arch}.zip"
+            & scripts\package-windows-installer.ps1 `
+              -Version $env:RELEASE_VERSION `
+              -Arch $arch `
+              -ArchivePath $archive `
+              -OutDir "dist-windows"
+          }
           Get-ChildItem dist-windows
 
       - name: Upload Windows installer
@@ -313,11 +338,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download macOS archive
+      - name: Download macOS archives
         uses: actions/download-artifact@v4
         with:
           name: archives
-          pattern: "obelo_*_darwin_arm64.tar.gz"
+          pattern: "obelo_*_darwin_*.tar.gz"
           path: archives
 
       - name: Test Swift menu bar wrapper
@@ -329,13 +354,16 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install create-dmg
 
-      - name: Package macOS .dmg
+      - name: Package macOS .dmgs (arm64 & amd64)
         run: |
           set -eu
-          scripts/package-macos-dmg.sh \
-            "$RELEASE_VERSION" \
-            "archives/obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz" \
-            dist-macos
+          for arch in arm64 amd64; do
+            scripts/package-macos-dmg.sh \
+              "$RELEASE_VERSION" \
+              "archives/obelo_${RELEASE_VERSION}_darwin_${arch}.tar.gz" \
+              dist-macos \
+              "$arch"
+          done
           ls -la dist-macos
 
       - name: Upload macOS installer
@@ -353,6 +381,7 @@ jobs:
       contents: write
     outputs:
       darwin_arm64_sha256: ${{ steps.checksums.outputs.darwin_arm64_sha256 }}
+      darwin_amd64_sha256: ${{ steps.checksums.outputs.darwin_amd64_sha256 }}
     env:
       RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
     steps:
@@ -387,6 +416,8 @@ jobs:
           cd dist
 
           expected_files=(
+            "obelo_${RELEASE_VERSION}_darwin_amd64.dmg"
+            "obelo_${RELEASE_VERSION}_darwin_amd64.tar.gz"
             "obelo_${RELEASE_VERSION}_darwin_arm64.dmg"
             "obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz"
             "obelo_${RELEASE_VERSION}_linux_amd64.deb"
@@ -397,6 +428,8 @@ jobs:
             "obelo_${RELEASE_VERSION}_linux_arm64.tar.gz"
             "obelo_${RELEASE_VERSION}_windows_amd64.zip"
             "obelo_${RELEASE_VERSION}_windows_amd64_setup.exe"
+            "obelo_${RELEASE_VERSION}_windows_arm64.zip"
+            "obelo_${RELEASE_VERSION}_windows_arm64_setup.exe"
           )
           for f in "${expected_files[@]}"; do
             if [ ! -s "$f" ]; then
@@ -410,13 +443,21 @@ jobs:
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
 
-          darwin_tarball="obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz"
-          darwin_sha256=$(awk -v target="$darwin_tarball" '$2 == target { print $1; exit }' SHA256SUMS)
-          if [ -z "$darwin_sha256" ]; then
-            echo "ERROR: could not extract SHA256 for $darwin_tarball from SHA256SUMS" >&2
+          darwin_arm64_tarball="obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz"
+          darwin_arm64_sha256=$(awk -v target="$darwin_arm64_tarball" '$2 == target { print $1; exit }' SHA256SUMS)
+          if [ -z "$darwin_arm64_sha256" ]; then
+            echo "ERROR: could not extract SHA256 for $darwin_arm64_tarball from SHA256SUMS" >&2
             exit 1
           fi
-          echo "darwin_arm64_sha256=$darwin_sha256" >> "$GITHUB_OUTPUT"
+          echo "darwin_arm64_sha256=$darwin_arm64_sha256" >> "$GITHUB_OUTPUT"
+
+          darwin_amd64_tarball="obelo_${RELEASE_VERSION}_darwin_amd64.tar.gz"
+          darwin_amd64_sha256=$(awk -v target="$darwin_amd64_tarball" '$2 == target { print $1; exit }' SHA256SUMS)
+          if [ -z "$darwin_amd64_sha256" ]; then
+            echo "ERROR: could not extract SHA256 for $darwin_amd64_tarball from SHA256SUMS" >&2
+            exit 1
+          fi
+          echo "darwin_amd64_sha256=$darwin_amd64_sha256" >> "$GITHUB_OUTPUT"
 
       - name: Upload release artifacts
         if: github.ref_type != 'tag'
@@ -451,6 +492,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
       DARWIN_ARM64_SHA256: ${{ needs.publish.outputs.darwin_arm64_sha256 }}
+      DARWIN_AMD64_SHA256: ${{ needs.publish.outputs.darwin_amd64_sha256 }}
     steps:
       - id: token-check
         name: Check Homebrew tap token
@@ -484,6 +526,7 @@ jobs:
           scripts/render-homebrew-formula.sh \
             "$RELEASE_VERSION" \
             "$DARWIN_ARM64_SHA256" \
+            "$DARWIN_AMD64_SHA256" \
             homebrew-tap/Formula/obelo.rb
           ruby -wc homebrew-tap/Formula/obelo.rb
 
@@ -502,14 +545,23 @@ jobs:
           git commit -m "obelo ${RELEASE_VERSION}"
           git push
 
-  publish-docker:
+  build-docker:
     needs: [build-archives, publish]
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     env:
       RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+      TARGET_ARCH: ${{ matrix.arch }}
       IMAGE_NAME: ghcr.io/goozakdev/obelo-server
       OBELO_RELEASE_SIGNING_KEY: ${{ secrets.OBELO_RELEASE_SIGNING_KEY }}
       OBELO_RELEASE_PUBLIC_KEY: ${{ secrets.OBELO_RELEASE_PUBLIC_KEY }}
@@ -524,19 +576,19 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build Docker image (linux/amd64)
+      - name: Build Docker image (linux/${{ matrix.arch }})
         shell: bash
         run: |
           set -euo pipefail
           args=(
-            --platform linux/amd64
+            --platform "linux/${TARGET_ARCH}"
             --provenance=false
             -f docker/Dockerfile
             --load
             --build-arg "VERSION=${RELEASE_VERSION}"
             --build-arg "VCS_REF=${GITHUB_SHA}"
             --build-arg "CACHE_EPOCH=${GITHUB_SHA}"
-            -t "${IMAGE_NAME}:${RELEASE_VERSION}"
+            -t "${IMAGE_NAME}:${RELEASE_VERSION}-${TARGET_ARCH}"
           )
           if [ -n "${OBELO_RELEASE_SIGNING_KEY:-}" ]; then
             args+=(--secret id=release_sign_key,env=OBELO_RELEASE_SIGNING_KEY)
@@ -562,11 +614,11 @@ jobs:
 
           docker buildx build "${args[@]}" .
 
-      - name: Verify Docker image
+      - name: Verify Docker image (linux/${{ matrix.arch }})
         shell: bash
         run: |
           set -euo pipefail
-          image="${IMAGE_NAME}:${RELEASE_VERSION}"
+          image="${IMAGE_NAME}:${RELEASE_VERSION}-${TARGET_ARCH}"
           verify_bin="$RUNNER_TEMP/obelo-docker-verify"
           cleanup() {
             docker rm -f obelo-verify >/dev/null 2>&1 || true
@@ -574,13 +626,13 @@ jobs:
           }
           trap cleanup EXIT
 
-          # 1. Platform must be linux/amd64.
+          # 1. Platform must match linux/${TARGET_ARCH}.
           plat=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
           echo "Image platform: $plat"
-          test "$plat" = "linux/amd64"
+          test "$plat" = "linux/${TARGET_ARCH}"
 
           # 2. Embedded SPA must be real (not placeholder) and no bare TMDB key.
-          docker create --name obelo-verify --platform linux/amd64 "$image" >/dev/null
+          docker create --name obelo-verify --platform "linux/${TARGET_ARCH}" "$image" >/dev/null
           docker cp obelo-verify:/usr/local/bin/obelo "$verify_bin"
           docker rm -f obelo-verify >/dev/null
           if grep -aFq 'obelo-spa-placeholder' "$verify_bin"; then
@@ -592,9 +644,9 @@ jobs:
             exit 1
           fi
 
-          # 3. Boot container and verify /api/v1/server (version + tailscale) and bundled plugins.
+          # 3. Boot container natively and verify /api/v1/server (version + tailscale) and bundled plugins.
           expected_plugins=$(ls -1 plugins/*/manifest.json | wc -l | tr -d ' ')
-          docker run -d --name obelo-verify --platform linux/amd64 -p 127.0.0.1:18080:8080 "$image" >/dev/null
+          docker run -d --name obelo-verify --platform "linux/${TARGET_ARCH}" -p 127.0.0.1:18080:8080 "$image" >/dev/null
           ready=0
           for _ in $(seq 1 120); do
             if body=$(curl -fsS http://127.0.0.1:18080/api/v1/server 2>/dev/null); then
@@ -636,15 +688,106 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push Docker image
+      - name: Push Docker image by digest (linux/${{ matrix.arch }})
         if: github.ref_type == 'tag'
         shell: bash
         run: |
           set -euo pipefail
-          docker push "${IMAGE_NAME}:${RELEASE_VERSION}"
+          args=(
+            --platform "linux/${TARGET_ARCH}"
+            --provenance=false
+            -f docker/Dockerfile
+            --build-arg "VERSION=${RELEASE_VERSION}"
+            --build-arg "VCS_REF=${GITHUB_SHA}"
+            --build-arg "CACHE_EPOCH=${GITHUB_SHA}"
+            --output "type=image,name=${IMAGE_NAME},push-by-digest=true,name-canonical=true,push=true"
+            --metadata-file "$RUNNER_TEMP/meta.json"
+          )
+          if [ -n "${OBELO_RELEASE_SIGNING_KEY:-}" ]; then
+            args+=(--secret id=release_sign_key,env=OBELO_RELEASE_SIGNING_KEY)
+          fi
+          if [ -n "${OBELO_RELEASE_PUBLIC_KEY:-}" ]; then
+            args+=(--secret id=release_pub_key,env=OBELO_RELEASE_PUBLIC_KEY)
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_TMDB_KEY:-}" ]; then
+            args+=(--secret id=tmdb_key,env=OBELO_BOOTSTRAP_TMDB_KEY)
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_FANART_KEY:-}" ]; then
+            args+=(--secret id=fanart_key,env=OBELO_BOOTSTRAP_FANART_KEY)
+          fi
+          if [ -n "${OBELO_APP_ENC_KEY:-}" ]; then
+            args+=(--secret id=app_enc_key,env=OBELO_APP_ENC_KEY)
+          fi
+          if [ -n "${OBELO_ROTATION_URL:-}" ]; then
+            args+=(--build-arg "OBELO_ROTATION_URL=${OBELO_ROTATION_URL}")
+          fi
+          if [ -n "${OBELO_BOOTSTRAP_ENVELOPE_URL:-}" ]; then
+            args+=(--build-arg "OBELO_BOOTSTRAP_ENVELOPE_URL=${OBELO_BOOTSTRAP_ENVELOPE_URL}")
+          fi
+
+          docker buildx build "${args[@]}" .
+
+          mkdir -p digests
+          digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$RUNNER_TEMP/meta.json")
+          echo "Pushed linux/${TARGET_ARCH} digest: $digest"
+          printf '%s\n' "$digest" > "digests/${TARGET_ARCH}.digest"
+
+      - name: Upload Docker digest
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-docker:
+    needs: [build-archives, build-docker]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_VERSION: ${{ needs.build-archives.outputs.release_version }}
+      IMAGE_NAME: ghcr.io/goozakdev/obelo-server
+    steps:
+      - name: Download Docker digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "docker-digest-*"
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and verify multi-arch Docker manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          amd64_digest=$(tr -d '[:space:]' < digests/amd64.digest)
+          arm64_digest=$(tr -d '[:space:]' < digests/arm64.digest)
+          test -n "$amd64_digest"
+          test -n "$arm64_digest"
+
+          tag_args=(-t "${IMAGE_NAME}:${RELEASE_VERSION}")
           if [[ "$RELEASE_VERSION" != *-* ]]; then
-            docker tag "${IMAGE_NAME}:${RELEASE_VERSION}" "${IMAGE_NAME}:latest"
-            docker push "${IMAGE_NAME}:latest"
+            tag_args+=(-t "${IMAGE_NAME}:latest")
           else
             echo "Prerelease ${RELEASE_VERSION}; skipping :latest tag."
           fi
+
+          docker buildx imagetools create \
+            "${tag_args[@]}" \
+            "${IMAGE_NAME}@${amd64_digest}" \
+            "${IMAGE_NAME}@${arm64_digest}"
+
+          inspect=$(docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE_VERSION}")
+          echo "$inspect"
+          printf '%s\n' "$inspect" | grep -Fq "linux/amd64"
+          printf '%s\n' "$inspect" | grep -Fq "linux/arm64"

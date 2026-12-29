@@ -69,21 +69,22 @@ expected_jobs = %w[
   package-macos
   publish
   update-homebrew-tap
+  build-docker
   publish-docker
 ]
 check(errors, jobs.keys == expected_jobs,
       "release.yml: expected jobs #{expected_jobs.inspect}, got #{jobs.keys.inspect}")
 
 # Verify permissions per job: only `publish` requests `contents: write`, and
-# only `publish-docker` requests `packages: write`.
+# only `build-docker` / `publish-docker` request `packages: write`.
 jobs.each do |jname, jdef|
   perms = jdef["permissions"]
   if jname == "publish"
     check(errors, perms == { "contents" => "write" },
           "release.yml: publish job must set permissions: {contents: write}, got #{perms.inspect}")
-  elsif jname == "publish-docker"
+  elsif jname == "build-docker" || jname == "publish-docker"
     check(errors, perms == { "contents" => "read", "packages" => "write" },
-          "release.yml: publish-docker job must set permissions: {contents: read, packages: write}, got #{perms.inspect}")
+          "release.yml: #{jname} job must set permissions: {contents: read, packages: write}, got #{perms.inspect}")
   else
     check(errors, perms.nil? || (perms["contents"] != "write" && perms["packages"] != "write"),
           "release.yml: job '#{jname}' must not grant contents: write or packages: write")
@@ -117,7 +118,8 @@ expected_needs = {
   "package-macos" => ["build-archives"],
   "publish" => %w[build-archives package-linux package-windows package-macos],
   "update-homebrew-tap" => %w[build-archives publish],
-  "publish-docker" => %w[build-archives publish],
+  "build-docker" => %w[build-archives publish],
+  "publish-docker" => %w[build-archives build-docker],
 }
 expected_needs.each do |jname, want|
   got = normalize_needs(jobs.dig(jname, "needs"))
@@ -131,6 +133,7 @@ expected_runners = {
   "package-macos" => "macos-15",
   "publish" => "ubuntu-latest",
   "update-homebrew-tap" => "ubuntu-latest",
+  "build-docker" => "${{ matrix.runner }}",
   "publish-docker" => "ubuntu-latest",
 }
 expected_runners.each do |jname, want_runner|
@@ -175,14 +178,21 @@ jobs.each do |jname, jdef|
     uses = step["uses"].to_s
     art_name = step.dig("with", "name")
     if uses.start_with?("actions/upload-artifact@")
-      uploaded[art_name] = jname
+      uploaded[art_name] = jname if art_name
     elsif uses.start_with?("actions/download-artifact@")
-      downloaded[art_name] << jname
+      downloaded[art_name] << jname if art_name
     end
   end
 end
 
-%w[archives linux-packages windows-installer macos-installer release-artifacts].each do |art|
+[
+  "archives",
+  "linux-packages",
+  "windows-installer",
+  "macos-installer",
+  "release-artifacts",
+  "docker-digest-${{ matrix.arch }}",
+].each do |art|
   check(errors, uploaded.key?(art), "release.yml: missing upload-artifact for '#{art}'")
 end
 downloaded.each do |art, consumers|
@@ -246,10 +256,15 @@ win_sh = job_script_text(jobs["package-windows"])
 mac_sh = job_script_text(jobs["package-macos"])
 pub_sh = job_script_text(jobs["publish"])
 tap_sh = job_script_text(jobs["update-homebrew-tap"])
-docker_sh = job_script_text(jobs["publish-docker"])
+build_docker_sh = job_script_text(jobs["build-docker"])
+pub_docker_sh = job_script_text(jobs["publish-docker"])
 
 check(errors, build_sh.include?('scripts/package-release.sh "$RELEASE_VERSION" "${target%/*}" "${target#*/}" dist'),
       "release.yml: build-archives package-release.sh invocation mismatch")
+%w[linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows/arm64].each do |target|
+  check(errors, build_sh.include?(target),
+        "release.yml: build-archives missing target #{target}")
+end
 check(errors, linux_sh.include?('scripts/package-linux-pkgs.sh "$RELEASE_VERSION" "$arch" "$bin" dist-linux'),
       "release.yml: package-linux package-linux-pkgs.sh invocation mismatch")
 check(errors, linux_sh.include?("shellcheck -s sh"),
@@ -265,8 +280,10 @@ check(errors, win_sh.include?("core.autocrlf false") && win_sh.include?("core.eo
       "release.yml: package-windows must configure git core.autocrlf=false and core.eol=lf")
 check(errors, win_sh.include?('scripts\package-windows-installer.ps1') &&
       win_sh.include?("-Version $env:RELEASE_VERSION") &&
+      win_sh.include?("-Arch $arch") &&
       win_sh.include?("-ArchivePath $archive") &&
-      win_sh.include?('-OutDir "dist-windows"'),
+      win_sh.include?('-OutDir "dist-windows"') &&
+      win_sh.include?('"amd64", "arm64"'),
       "release.yml: package-windows package-windows-installer.ps1 invocation mismatch")
 
 check(errors, mac_sh.include?("swift test"),
@@ -274,8 +291,9 @@ check(errors, mac_sh.include?("swift test"),
 check(errors, mac_sh.include?("brew install create-dmg"),
       "release.yml: package-macos missing brew install create-dmg")
 check(errors, mac_sh.include?("scripts/package-macos-dmg.sh") &&
-      mac_sh.include?('archives/obelo_${RELEASE_VERSION}_darwin_arm64.tar.gz') &&
-      mac_sh.include?("dist-macos"),
+      mac_sh.include?('archives/obelo_${RELEASE_VERSION}_darwin_${arch}.tar.gz') &&
+      mac_sh.include?("dist-macos") &&
+      mac_sh.include?("for arch in arm64 amd64"),
       "release.yml: package-macos package-macos-dmg.sh invocation mismatch")
 check(errors, jobs.dig("package-macos", "env", "OBELO_CREATE_DMG_SKIP_JENKINS") == "1",
       "release.yml: package-macos should set OBELO_CREATE_DMG_SKIP_JENKINS=1 for headless CI")
@@ -294,19 +312,28 @@ check(errors, jobs.dig("update-homebrew-tap", "if") == "github.ref_type == 'tag'
 check(errors, tap_sh.include?("HOMEBREW_TAP_TOKEN") && tap_sh.include?("skipping goozakdev/homebrew-tap update"),
       "release.yml: update-homebrew-tap must skip gracefully when HOMEBREW_TAP_TOKEN is unset")
 check(errors, tap_sh.include?("scripts/render-homebrew-formula.sh") &&
+      tap_sh.include?('"$DARWIN_ARM64_SHA256"') &&
+      tap_sh.include?('"$DARWIN_AMD64_SHA256"') &&
       tap_sh.include?("homebrew-tap/Formula/obelo.rb") &&
       tap_sh.include?("ruby -wc homebrew-tap/Formula/obelo.rb"),
       "release.yml: update-homebrew-tap render/verify formula invocation mismatch")
 
-# Docker build/verify/push checks (GHCR linux/amd64 only).
-docker_job = jobs["publish-docker"]
-check(errors, docker_job.dig("env", "IMAGE_NAME") == "ghcr.io/goozakdev/obelo-server",
-      "release.yml: publish-docker IMAGE_NAME must be ghcr.io/goozakdev/obelo-server")
-check(errors, docker_sh.include?("--platform linux/amd64") &&
-      docker_sh.include?("-f docker/Dockerfile") &&
-      docker_sh.include?('--build-arg "VERSION=${RELEASE_VERSION}"') &&
-      docker_sh.include?('--build-arg "CACHE_EPOCH=${GITHUB_SHA}"'),
-      "release.yml: publish-docker buildx invocation mismatch")
+# Multi-arch Docker build/verify/push checks (GHCR linux/amd64 + linux/arm64).
+build_docker_job = jobs["build-docker"]
+pub_docker_job = jobs["publish-docker"]
+matrix_include = build_docker_job.dig("strategy", "matrix", "include") || []
+check(errors, matrix_include == [
+        { "arch" => "amd64", "runner" => "ubuntu-latest" },
+        { "arch" => "arm64", "runner" => "ubuntu-24.04-arm" },
+      ],
+      "release.yml: build-docker matrix must build amd64 on ubuntu-latest and arm64 on ubuntu-24.04-arm")
+check(errors, build_docker_job.dig("env", "IMAGE_NAME") == "ghcr.io/goozakdev/obelo-server",
+      "release.yml: build-docker IMAGE_NAME must be ghcr.io/goozakdev/obelo-server")
+check(errors, build_docker_sh.include?('--platform "linux/${TARGET_ARCH}"') &&
+      build_docker_sh.include?("-f docker/Dockerfile") &&
+      build_docker_sh.include?('--build-arg "VERSION=${RELEASE_VERSION}"') &&
+      build_docker_sh.include?('--build-arg "CACHE_EPOCH=${GITHUB_SHA}"'),
+      "release.yml: build-docker buildx invocation mismatch")
 %w[
   id=release_sign_key,env=OBELO_RELEASE_SIGNING_KEY
   id=release_pub_key,env=OBELO_RELEASE_PUBLIC_KEY
@@ -314,28 +341,39 @@ check(errors, docker_sh.include?("--platform linux/amd64") &&
   id=fanart_key,env=OBELO_BOOTSTRAP_FANART_KEY
   id=app_enc_key,env=OBELO_APP_ENC_KEY
 ].each do |sec_flag|
-  check(errors, docker_sh.include?("--secret #{sec_flag}"),
-        "release.yml: publish-docker missing BuildKit --secret #{sec_flag}")
+  check(errors, build_docker_sh.include?("--secret #{sec_flag}"),
+        "release.yml: build-docker missing BuildKit --secret #{sec_flag}")
 end
-check(errors, docker_sh.include?("obelo-spa-placeholder") &&
-      docker_sh.include?("/api/v1/server") &&
-      docker_sh.include?("shipped with this server and was installed"),
-      "release.yml: publish-docker missing image verification checks")
-docker_steps = docker_job["steps"] || []
-login_step = docker_steps.find { |s| s["uses"].to_s.start_with?("docker/login-action@") }
-push_step = docker_steps.find { |s| s["name"] == "Push Docker image" }
-check(errors, login_step && login_step["if"] == "github.ref_type == 'tag'" &&
-      login_step.dig("with", "registry") == "ghcr.io",
-      "release.yml: publish-docker GHCR login must be gated on github.ref_type == 'tag'")
-check(errors, push_step && push_step["if"] == "github.ref_type == 'tag'" &&
-      push_step["run"].to_s.include?('docker push "${IMAGE_NAME}:${RELEASE_VERSION}"') &&
-      push_step["run"].to_s.include?('docker push "${IMAGE_NAME}:latest"'),
-      "release.yml: publish-docker push step must be gated on github.ref_type == 'tag' and push version + latest")
+check(errors, build_docker_sh.include?("obelo-spa-placeholder") &&
+      build_docker_sh.include?("/api/v1/server") &&
+      build_docker_sh.include?("shipped with this server and was installed"),
+      "release.yml: build-docker missing image verification checks")
+bd_steps = build_docker_job["steps"] || []
+bd_login = bd_steps.find { |s| s["uses"].to_s.start_with?("docker/login-action@") }
+bd_push = bd_steps.find { |s| s["name"].to_s.start_with?("Push Docker image by digest") }
+check(errors, bd_login && bd_login["if"] == "github.ref_type == 'tag'" &&
+      bd_login.dig("with", "registry") == "ghcr.io",
+      "release.yml: build-docker GHCR login must be gated on github.ref_type == 'tag'")
+check(errors, bd_push && bd_push["if"] == "github.ref_type == 'tag'" &&
+      bd_push["run"].to_s.include?("push-by-digest=true"),
+      "release.yml: build-docker push-by-digest step must be gated on github.ref_type == 'tag'")
+
+check(errors, pub_docker_job["if"] == "github.ref_type == 'tag'",
+      "release.yml: publish-docker must have if: github.ref_type == 'tag'")
+check(errors, pub_docker_job.dig("env", "IMAGE_NAME") == "ghcr.io/goozakdev/obelo-server",
+      "release.yml: publish-docker IMAGE_NAME must be ghcr.io/goozakdev/obelo-server")
+check(errors, pub_docker_sh.include?("docker buildx imagetools create") &&
+      pub_docker_sh.include?("docker buildx imagetools inspect") &&
+      pub_docker_sh.include?("linux/amd64") &&
+      pub_docker_sh.include?("linux/arm64"),
+      "release.yml: publish-docker must merge and verify linux/amd64 + linux/arm64 manifest")
 
 dockerfile = (root / "docker/Dockerfile").read(encoding: "UTF-8")
 check(errors, dockerfile.include?('ARG VERSION=""') &&
-      dockerfile.include?("github.com/goozakdev/obelo-server/internal/server.Version=${VERSION}"),
-      "docker/Dockerfile must accept ARG VERSION and stamp internal/server.Version")
+      dockerfile.include?("github.com/goozakdev/obelo-server/internal/server.Version=${VERSION}") &&
+      dockerfile.include?("ARG TARGETARCH") &&
+      dockerfile.include?('GOARCH=${TARGETARCH:-amd64}'),
+      "docker/Dockerfile must accept ARG VERSION + ARG TARGETARCH and stamp internal/server.Version")
 
 # ----------------------------------------------------------------------------
 # 7. Validate windows.yml additions
@@ -355,6 +393,6 @@ unless errors.empty?
   exit 1
 end
 
-puts "PASS: validated release.yml (8-job multi-runner DAG, least-privilege permissions, " \
-     "outputs, artifacts, pinned hashes, Docker GHCR publish, script CLI parity), windows.yml, and check.yml."
+puts "PASS: validated release.yml (9-job multi-runner DAG, least-privilege permissions, " \
+     "outputs, artifacts, pinned hashes, multi-arch Docker GHCR publish, script CLI parity), windows.yml, and check.yml."
 RB

@@ -8,28 +8,34 @@
     (built automatically with a version-stamped .syso resource object when
     -TrayBinaryPath is omitted), packaging/assets/obelo.ico, and
     packaging/windows/obelo.env, then invokes Inno Setup 6 (ISCC.exe) to
-    produce <OutDir>/obelo_<Version>_windows_amd64_setup.exe.
+    produce <OutDir>/obelo_<Version>_windows_<Arch>_setup.exe (supporting
+    amd64 and arm64).
 
 .PARAMETER Version
     Release version without a leading "v" (for example, "0.2.0" or "0.0.0-dev").
 
 .PARAMETER ArchivePath
-    Path to obelo_<version>_windows_amd64.zip produced by scripts/package-release.sh,
-    or to an extracted directory containing obelo.exe, ffmpeg.exe, ffprobe.exe,
-    LICENSE, README.md, FFMPEG-LICENSE.txt, and FFMPEG-SOURCE.txt.
+    Path to obelo_<version>_windows_<arch>.zip (amd64 or arm64) produced by
+    scripts/package-release.sh, or to an extracted directory containing
+    obelo.exe, ffmpeg.exe, ffprobe.exe, LICENSE, README.md,
+    FFMPEG-LICENSE.txt, and FFMPEG-SOURCE.txt.
 
 .PARAMETER OutDir
     Destination directory for the compiled setup executable. Defaults to "dist".
 
 .PARAMETER TrayBinaryPath
-    Optional path to a pre-built obelo-tray.exe. When omitted, this script
-    generates cmd/obelo-tray/rsrc_windows_amd64.syso via cmd/obelo-tray/genrsrc,
-    compiles obelo-tray.exe with CGO_ENABLED=0 GOOS=windows GOARCH=amd64 and
-    -ldflags "-H=windowsgui", and removes the temporary .syso afterward.
+    Optional path to a pre-built obelo-tray.exe matching -Arch. When omitted,
+    this script generates cmd/obelo-tray/rsrc_windows_<Arch>.syso via
+    cmd/obelo-tray/genrsrc, compiles obelo-tray.exe with CGO_ENABLED=0
+    GOOS=windows GOARCH=<Arch> and -ldflags "-H=windowsgui", and removes the
+    temporary .syso afterward.
 
 .PARAMETER IsccPath
     Optional explicit path to ISCC.exe. Auto-discovered on PATH or standard
     Inno Setup 6 install locations when omitted.
+
+.PARAMETER Arch
+    Target Windows architecture ("amd64" or "arm64"). Defaults to "amd64".
 #>
 [CmdletBinding()]
 param(
@@ -43,7 +49,10 @@ param(
 
     [string]$TrayBinaryPath = "",
 
-    [string]$IsccPath = ""
+    [string]$IsccPath = "",
+
+    [ValidateSet("amd64", "arm64")]
+    [string]$Arch = "amd64"
 )
 
 Set-StrictMode -Version Latest
@@ -132,7 +141,7 @@ $issPath = Join-Path (Join-Path (Join-Path $repoRoot "packaging") "windows") "ob
 $iconPath = Join-Path (Join-Path (Join-Path $repoRoot "packaging") "assets") "obelo.ico"
 $envTemplatePath = Join-Path (Join-Path (Join-Path $repoRoot "packaging") "windows") "obelo.env"
 $licensePath = Join-Path $repoRoot "LICENSE"
-$sysoPath = Join-Path (Join-Path (Join-Path $repoRoot "cmd") "obelo-tray") "rsrc_windows_amd64.syso"
+$sysoPath = Join-Path (Join-Path (Join-Path $repoRoot "cmd") "obelo-tray") "rsrc_windows_${Arch}.syso"
 
 foreach ($requiredRepoFile in @($issPath, $iconPath, $envTemplatePath, $licensePath)) {
     if (-not (Test-Path -LiteralPath $requiredRepoFile -PathType Leaf)) {
@@ -193,20 +202,20 @@ try {
         Write-Host "Using pre-built obelo-tray.exe: $resolvedTrayInput"
         Copy-Item -LiteralPath $resolvedTrayInput -Destination $stagedTrayExe -Force
     } else {
-        Write-Host "Generating Windows COFF resources (.syso) for obelo-tray.exe (version $trimmedVersion)..."
+        Write-Host "Generating Windows COFF resources (.syso) for obelo-tray.exe (windows/$Arch, version $trimmedVersion)..."
         # Run genrsrc for the host OS/arch before setting Windows cross-compile vars.
         Remove-Item Env:GOOS -ErrorAction SilentlyContinue
         Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
-        & go run ./cmd/obelo-tray/genrsrc --version $trimmedVersion --arch amd64 --out $sysoPath
+        & go run ./cmd/obelo-tray/genrsrc --version $trimmedVersion --arch $Arch --out $sysoPath
         if ($LASTEXITCODE -ne 0) {
             throw "cmd/obelo-tray/genrsrc failed with exit code $LASTEXITCODE"
         }
         $generatedSyso = $true
 
-        Write-Host "Building obelo-tray.exe (windows/amd64, CGO_ENABLED=0)..."
+        Write-Host "Building obelo-tray.exe (windows/$Arch, CGO_ENABLED=0)..."
         $env:CGO_ENABLED = "0"
         $env:GOOS = "windows"
-        $env:GOARCH = "amd64"
+        $env:GOARCH = $Arch
         & go build -ldflags "-H=windowsgui" -o $stagedTrayExe ./cmd/obelo-tray
         if ($LASTEXITCODE -ne 0) {
             throw "go build ./cmd/obelo-tray failed with exit code $LASTEXITCODE"
@@ -240,12 +249,13 @@ try {
         }
     }
 
-    $outputBaseFilename = "obelo_${trimmedVersion}_windows_amd64_setup"
+    $outputBaseFilename = "obelo_${trimmedVersion}_windows_${Arch}_setup"
     $expectedInstaller = Join-Path $resolvedOutDir ($outputBaseFilename + ".exe")
 
-    Write-Host "Compiling Inno Setup installer with $resolvedIscc..."
+    Write-Host "Compiling Inno Setup installer ($Arch) with $resolvedIscc..."
     & $resolvedIscc `
         "/DMyAppVersion=$trimmedVersion" `
+        "/DMyArch=$Arch" `
         "/DMyStageDir=$stageDir" `
         "/DMyOutputDir=$resolvedOutDir" `
         "/DMyOutputBaseFilename=$outputBaseFilename" `

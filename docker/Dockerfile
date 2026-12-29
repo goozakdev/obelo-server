@@ -1,13 +1,12 @@
 # syntax=docker/dockerfile:1
-# check=skip=FromPlatformFlagConstDisallowed
 #
-# The skip above is for the runtime stage's `FROM --platform=linux/amd64`, which is
-# a deliberate pin (see stage 4). The OTHER check this file used to trip —
-# SecretsUsedInArgOrEnv — is NOT skipped: the credential ARGs became `--mount=type=secret`
-# in the build stage, so the warning is fixed rather than silenced. If it ever fires again,
-# something regressed; do not add it here.
+# No BuildKit checks are skipped in this file. In particular,
+# SecretsUsedInArgOrEnv is NOT skipped: the credential ARGs became
+# `--mount=type=secret` in the build stage, so the warning is fixed rather than
+# silenced. If it ever fires again, something regressed; do not add a skip here.
 
-# Multi-stage build for the self-hosted media server, targeting linux/amd64.
+# Multi-stage, multi-arch build for the self-hosted media server, targeting
+# linux/amd64 and linux/arm64.
 #
 # Build context is the REPO ROOT (not this directory):
 #     docker build -f docker/Dockerfile -t obelo .
@@ -18,9 +17,9 @@
 # copies it in and then compiles the binary that embeds it.
 #
 # The server is pure Go (modernc.org/sqlite — no CGO), so it cross-compiles to a
-# static amd64 binary from any build host and runs on a minimal Alpine runtime.
-# ffmpeg/ffprobe are shelled out at runtime (ADR-0002) and are installed into
-# the final image.
+# static binary for $TARGETARCH (amd64 or arm64) from any build host and runs on
+# a slim Debian glibc runtime. ffmpeg/ffprobe are shelled out at runtime
+# (ADR-0002) and are installed into the final image.
 
 # ---------------------------------------------------------------------------
 # Stage 1 — web: build the SPA bundle into internal/webui/dist.
@@ -121,8 +120,8 @@ RUN --mount=type=secret,id=release_sign_key \
     ls -l /out/modules/
 
 # ---------------------------------------------------------------------------
-# Stage 3 — build: compile the Go binary for linux/amd64 with the embedded SPA
-# and the embedded plugin modules.
+# Stage 3 — build: compile the Go binary for linux/$TARGETARCH (amd64 or arm64)
+# with the embedded SPA and the embedded plugin modules.
 # Runs on the native build platform and cross-compiles (pure Go, CGO disabled).
 # ---------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
@@ -226,7 +225,11 @@ ARG CACHE_EPOCH=""
 # VERSION=<v>). Empty by default so dev builds keep server.Version's default.
 ARG VERSION=""
 
-# Static amd64 binary. -trimpath + -ldflags "-s -w" shrink it; no CGO needed. The
+# BuildKit automatic platform arg (e.g. "amd64" or "arm64"). Defaults to amd64
+# in the RUN below if invoked without BuildKit platform args.
+ARG TARGETARCH
+
+# Static linux/$TARGETARCH binary. -trimpath + -ldflags "-s -w" shrink it; no CGO needed. The
 # resolved default credentials (empty unless the secrets are set) are NOT passed with
 # -X: Go records the whole -ldflags string in the binary's build info, so `go version -m`
 # would print them. internal/buildvalues/cmd/genbuildvalues (the same generator the
@@ -282,50 +285,31 @@ RUN --mount=type=secret,id=tmdb_key \
     if [ -n "${VERSION}" ]; then \
       LDFLAGS="${LDFLAGS} -X github.com/goozakdev/obelo-server/internal/server.Version=${VERSION}"; \
     fi; \
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -tags tailscale -ldflags="${LDFLAGS}" \
       -o /out/obelo ./cmd/obelo
 
 # ---------------------------------------------------------------------------
-# Stage 4 — runtime: amd64 image with ffmpeg + the GPU userspace + the binary.
-# The platform is pinned to a constant on purpose: it guarantees amd64 CONTENT —
-# an amd64 Debian base to match the amd64 binary compiled above — even when built
-# on an arm64 host. BuildKit's FromPlatformFlagConstDisallowed check flags this;
-# the `# check=skip=` directive at the top of the file silences that ONE check,
-# since the pin is the intended behaviour.
+# Stage 4 — runtime: multi-arch (linux/amd64 and linux/arm64) image with ffmpeg,
+# GPU userspace, and the server binary.
 #
-# THE PIN DOES NOT LABEL THE OUTPUT, AND YOU MUST STILL PASS `--platform` TO BUILD.
-#
-# `FROM --platform=` chooses this stage's BASE IMAGE. It does not set the platform
-# BuildKit stamps on the resulting manifest DESCRIPTOR — that comes from the build
-# request, which defaults to the build host. So on an arm64 machine:
-#
-#   docker build                          -> descriptor linux/arm64, config amd64
-#   docker build --platform linux/amd64   -> descriptor linux/amd64, config amd64
-#
-# Both produce the IDENTICAL manifest; only the label differs. That split is why
-# this hid for so long: `docker run` reads the CONFIG (amd64, so it works locally
-# and even warns that the image is amd64), while `docker push` and `docker pull`
-# select on the DESCRIPTOR (arm64, so the registry serves an "arm image" that is
-# really amd64 bytes). Every local test passes while the published artifact is
-# wrong — the same shape as the two failures in CLAUDE.md, for the third time.
-#
-# There is no Dockerfile-side fix; the output platform belongs to the build
-# request. Release builds MUST pass `--platform linux/amd64`, and the check that
-# catches a regression is `docker image ls --tree <tag>` — read the `└─` line, not
-# `docker inspect .Architecture`, which is the field that lies. See docker/README.md.
+# BuildKit automatically selects the target platform's debian:trixie-slim base
+# image to match the GOARCH=$TARGETARCH binary compiled in stage 3, and stamps
+# the matching platform on the output manifest descriptor.
 #
 # WHY DEBIAN AND NOT ALPINE (ADR-0042): the runtime base is glibc because NVENC
-# requires it. Alpine's ffmpeg is built with NO h264_nvenc at all, so ADR-0009's
-# setup-time detection could never validate step 1 (encoder compiled in) and
-# OBELO_HARDWARE_ACCEL=nvenc always warned and fell back to CPU. Rebuilding
-# ffmpeg would not have been enough: the NVIDIA Container Toolkit injects the
-# HOST's glibc-linked driver libraries (libnvidia-encode.so, libcuda.so,
-# nvidia-smi) into the container, and those cannot load into a musl process. A
-# glibc base is the only way an NVIDIA card works here.
+# requires it (and Debian ships a full ffmpeg + mesa-va-drivers across both
+# amd64 and arm64). Alpine's ffmpeg is built with NO h264_nvenc at all, so
+# ADR-0009's setup-time detection could never validate step 1 (encoder compiled
+# in) and OBELO_HARDWARE_ACCEL=nvenc always warned and fell back to CPU.
+# Rebuilding ffmpeg would not have been enough: the NVIDIA Container Toolkit
+# injects the HOST's glibc-linked driver libraries (libnvidia-encode.so,
+# libcuda.so, nvidia-smi) into the container, and those cannot load into a musl
+# process. A glibc base is the only way an NVIDIA card works here.
 # ---------------------------------------------------------------------------
-FROM --platform=linux/amd64 debian:trixie-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
+ARG TARGETARCH
 ARG VERSION=""
 ARG VCS_REF=""
 LABEL org.opencontainers.image.title="Obelo" \
@@ -337,7 +321,8 @@ LABEL org.opencontainers.image.title="Obelo" \
       org.opencontainers.image.revision="${VCS_REF}"
 
 # ffmpeg bundles ffprobe; ca-certificates for outbound HTTPS (TMDB/MusicBrainz);
-# tzdata so scheduled scans honor the configured timezone.
+# tzdata so scheduled scans honor the configured timezone; procps for runtime
+# process diagnostics.
 #
 # The rest is the GPU userspace for the backends ADR-0009 names. NVENC needs
 # nothing installed — Debian's ffmpeg carries h264_nvenc and dlopen()s the
@@ -345,7 +330,11 @@ LABEL org.opencontainers.image.title="Obelo" \
 # finds nothing without a VA DRIVER, and the previous Alpine image shipped
 # libva with an EMPTY /usr/lib/dri, so those two backends failed their
 # test-encode on every host regardless of the card fitted.
-#   mesa-va-drivers       — AMD (radeonsi) + the Intel gallium fallback
+#
+# Cross-arch (amd64 + arm64):
+#   mesa-va-drivers       — AMD (radeonsi) + Mesa gallium VAAPI drivers
+#
+# amd64-only (Intel QSV/iHD packages only exist for x86 in Debian):
 #   intel-media-va-driver — Intel iHD, Gen8+ (the QSV/VAAPI path on modern Intel)
 #   libvpl2               — the oneVPL dispatcher ffmpeg 7's h264_qsv links
 #   libmfx-gen1.2         — the oneVPL GPU runtime the dispatcher then loads
@@ -355,16 +344,21 @@ LABEL org.opencontainers.image.title="Obelo" \
 # them. Such a host validates nothing and falls back to CPU, as designed.
 RUN set -eux; \
     apt-get update; \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    set -- \
       ffmpeg \
       ca-certificates \
       tzdata \
       mesa-va-drivers \
-      intel-media-va-driver \
-      libvpl2 \
-      libmfx-gen1.2 \
       procps \
     ; \
+    if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
+      set -- "$@" \
+        intel-media-va-driver \
+        libvpl2 \
+        libmfx-gen1.2 \
+      ; \
+    fi; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"; \
     rm -rf /var/lib/apt/lists/*
 
 # /dev/dri/renderD* is root:render 0660, so the unprivileged runtime user needs

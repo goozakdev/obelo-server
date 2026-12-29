@@ -9,8 +9,9 @@ git tag v0.2.0 && git push origin v0.2.0
 `.github/workflows/release.yml` runs the CI gate, builds the cross-platform
 archives, packages native installers on their target runners in parallel,
 computes a unified `SHA256SUMS`, creates a GitHub Release with generated notes,
-updates `goozakdev/homebrew-tap`, and builds and pushes the `linux/amd64` Docker
-image to `ghcr.io/goozakdev/obelo-server`.
+updates `goozakdev/homebrew-tap`, and builds, verifies, and pushes the
+multi-arch (`linux/amd64` + `linux/arm64`) Docker image to
+`ghcr.io/goozakdev/obelo-server`.
 
 The version is the tag without the leading `v`, stamped into
 `internal/server.Version` (so `GET /api/v1/server` and the User-Agent report
@@ -24,20 +25,23 @@ check (workflow_call: check.yml)
         ├─▶ package-linux   (ubuntu-latest)   ──┐
         ├─▶ package-windows (windows-latest)  ──┼─▶ publish (ubuntu-latest)
         └─▶ package-macos   (macos-15)        ──┘     ├─▶ update-homebrew-tap (ubuntu-latest, tags only)
-                                                      └─▶ publish-docker      (ubuntu-latest, push on tags only)
+                                                      └─▶ build-docker (ubuntu-latest + ubuntu-24.04-arm)
+                                                            └─▶ publish-docker (ubuntu-latest, tags only)
 ```
 
 Workflow permissions default to `contents: read`; only `publish` requests
-`contents: write` and only `publish-docker` requests `packages: write`.
+`contents: write` and only `build-docker` / `publish-docker` request
+`packages: write`.
 
 - **`check`** — calls `.github/workflows/check.yml` (`workflow_call`). If the
   test gate fails, nothing is built or published.
 - **`build-archives`** (`ubuntu-latest`) — builds the web bundle and bundled
   plugins once, then runs `scripts/package-release.sh` for `linux/amd64`,
-  `linux/arm64`, `darwin/arm64`, and `windows/amd64`. Downloads pinned
-  `rcodesign` 0.29.0 and the mirrored Windows/macOS FFmpeg bundles, verifies
-  every download's SHA-256, and uploads the 4 archives as the `archives`
-  artifact.
+  `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`, and
+  `windows/arm64`. Downloads pinned `rcodesign` 0.29.0 and the mirrored
+  Windows (`win64` + `winarm64`) and macOS (`arm64` + `amd64`) FFmpeg bundles,
+  verifies every download's SHA-256, and uploads the 6 archives as the
+  `archives` artifact.
 - **`package-linux`** (`ubuntu-latest`) — downloads the Linux archives and
   pinned `nfpm` v2.49.2 (`NFPM_URL` / `NFPM_SHA256`), builds `.deb` and `.rpm`
   packages for `amd64` and `arm64` via `scripts/package-linux-pkgs.sh`, lints
@@ -47,42 +51,50 @@ Workflow permissions default to `contents: read`; only `publish` requests
   `linux-packages`.
 - **`package-windows`** (`windows-latest`) — checks out with LF line endings
   (`core.autocrlf=false`), ensures Inno Setup 6 (`ISCC.exe`) is available, runs
-  `scripts/package-windows-installer.ps1` to compile `obelo-tray.exe` and
-  `packaging/windows/obelo.iss`, and uploads `windows-installer`.
+  `scripts/package-windows-installer.ps1` for both `amd64` and `arm64` to
+  compile `obelo-tray.exe` and `packaging/windows/obelo.iss`, and uploads
+  `windows-installer`.
 - **`package-macos`** (`macos-15`) — runs `swift test` in
   `packaging/macos/ObeloServerApp`, installs `create-dmg`, runs
   `scripts/package-macos-dmg.sh` (with `OBELO_CREATE_DMG_SKIP_JENKINS=1` for
-  headless runners) to build, optionally sign/notarize/staple `Obelo Server.app`
-  and its `.dmg`, and uploads `macos-installer`.
+  headless runners) for both `arm64` and `amd64` (`--arch arm64` / `--arch x86_64`)
+  to build, optionally sign/notarize/staple `Obelo Server.app` and its `.dmg`,
+  and uploads `macos-installer`.
 - **`publish`** (`ubuntu-latest`) — downloads all four artifact bundles, verifies
-  all 10 expected release files are non-empty, writes and checks a sorted
+  all 14 expected release files are non-empty, writes and checks a sorted
   unified `SHA256SUMS`, and either:
-  - **Tag push (`v*`)**: publishes all 10 files plus `SHA256SUMS` via
+  - **Tag push (`v*`)**: publishes all 14 files plus `SHA256SUMS` via
     `gh release create "$GITHUB_REF_NAME" ... --generate-notes --verify-tag`.
   - **Manual dry-run (`workflow_dispatch`)**: versions everything `0.0.0-dev`,
-    uploads all 11 files as the `release-artifacts` workflow artifact, and
+    uploads all 15 files as the `release-artifacts` workflow artifact, and
     publishes nothing.
 - **`update-homebrew-tap`** (`ubuntu-latest`, tag pushes only) — renders
   `packaging/homebrew/obelo.rb.tmpl` with `scripts/render-homebrew-formula.sh`
-  using the release version and `darwin_arm64.tar.gz` SHA-256 from `SHA256SUMS`,
-  checks syntax with `ruby -wc`, and commits and pushes `Formula/obelo.rb` to
+  using the release version and both `darwin_arm64.tar.gz` and
+  `darwin_amd64.tar.gz` SHA-256s from `SHA256SUMS`, checks syntax with
+  `ruby -wc`, and commits and pushes `Formula/obelo.rb` to
   `goozakdev/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is set.
-- **`publish-docker`** (`ubuntu-latest`) — builds `docker/Dockerfile` for
-  `linux/amd64` with BuildKit secrets (reusing the same release signing and
-  metadata secrets as `build-archives`), stamps `VERSION` into
-  `internal/server.Version`, verifies the loaded image (`linux/amd64` platform,
-  real SPA bundle, `/api/v1/server` version + `features.tailscale`, and all
-  bundled plugins installing at boot), and on `v*` tag pushes logs into
-  `ghcr.io` with `GITHUB_TOKEN` (`packages: write`) and pushes
-  `ghcr.io/goozakdev/obelo-server:<version>` plus `:latest` (skipping `:latest`
-  for prerelease versions containing `-`). On `workflow_dispatch`, it builds and
-  verifies the image without pushing. Make sure the `obelo-server` GHCR package
-  grants Actions **Write** access to `goozakdev/obelo-server` in package
-  settings.
+- **`build-docker`** (`ubuntu-latest` for `linux/amd64`, `ubuntu-24.04-arm` for
+  `linux/arm64`) — builds `docker/Dockerfile` natively on each architecture
+  with BuildKit secrets (reusing the same release signing and metadata secrets
+  as `build-archives`), stamps `VERSION` into `internal/server.Version`,
+  verifies each loaded image natively (platform check, real SPA bundle,
+  `/api/v1/server` version + `features.tailscale`, and all bundled plugins
+  installing at boot), and on `v*` tag pushes uploads each arch image by digest
+  to `ghcr.io/goozakdev/obelo-server`. On `workflow_dispatch`, both arches are
+  built and verified without pushing.
+- **`publish-docker`** (`ubuntu-latest`, tag pushes only) — downloads the two
+  arch digests from `build-docker`, merges them with
+  `docker buildx imagetools create` into a multi-arch manifest list for
+  `ghcr.io/goozakdev/obelo-server:<version>` and `:latest` (skipping `:latest`
+  for prerelease versions containing `-`), and verifies both `linux/amd64` and
+  `linux/arm64` appear in `imagetools inspect`. Make sure the `obelo-server`
+  GHCR package grants Actions **Write** access to `goozakdev/obelo-server` in
+  package settings.
 
 ### Published artifacts
 
-Every `v*` release attaches 11 files (10 artifacts plus `SHA256SUMS`):
+Every `v*` release attaches 15 files (14 artifacts plus `SHA256SUMS`):
 
 | Artifact | Platform | Contents |
 | --- | --- | --- |
@@ -94,9 +106,13 @@ Every `v*` release attaches 11 files (10 artifacts plus `SHA256SUMS`):
 | `obelo_<version>_linux_arm64.rpm` | Fedora/RHEL arm64 | `/usr/bin/obelo`, systemd unit, `/etc/obelo/obelo.env`, `Requires: (ffmpeg or ffmpeg-free)` |
 | `obelo_<version>_windows_amd64.zip` | Windows x86-64 | `obelo.exe`, `ffmpeg.exe`, `ffprobe.exe`, license/source files |
 | `obelo_<version>_windows_amd64_setup.exe` | Windows x86-64 | Inno Setup 6 installer (Basic tray app + Advanced Windows Service + bundled FFmpeg) |
-| `obelo_<version>_darwin_arm64.tar.gz` | macOS arm64 | `obelo`, `ffmpeg`, `ffprobe`, license/version/source files (also consumed by Homebrew) |
-| `obelo_<version>_darwin_arm64.dmg` | macOS arm64 | `Obelo Server.app` menu bar wrapper + `obelo` + bundled FFmpeg (signed, notarized, stapled) |
-| `SHA256SUMS` | All | Unified SHA-256 list over all 10 files above (verified by `scripts/install.sh`) |
+| `obelo_<version>_windows_arm64.zip` | Windows ARM64 | `obelo.exe`, `ffmpeg.exe`, `ffprobe.exe`, license/source files |
+| `obelo_<version>_windows_arm64_setup.exe` | Windows ARM64 | Inno Setup 6 installer (Basic tray app + Advanced Windows Service + bundled FFmpeg) |
+| `obelo_<version>_darwin_arm64.tar.gz` | macOS Apple Silicon | `obelo`, `ffmpeg`, `ffprobe`, license/version/source files (also consumed by Homebrew) |
+| `obelo_<version>_darwin_arm64.dmg` | macOS Apple Silicon | `Obelo Server.app` menu bar wrapper + `obelo` + bundled FFmpeg (signed, notarized, stapled) |
+| `obelo_<version>_darwin_amd64.tar.gz` | macOS Intel | `obelo`, `ffmpeg`, `ffprobe`, license/version/source files (also consumed by Homebrew) |
+| `obelo_<version>_darwin_amd64.dmg` | macOS Intel | `Obelo Server.app` menu bar wrapper + `obelo` + bundled FFmpeg (signed, notarized, stapled) |
+| `SHA256SUMS` | All | Unified SHA-256 list over all 14 files above (verified by `scripts/install.sh`) |
 
 ## Windows zip, installer, and bundled FFmpeg
 
@@ -254,8 +270,8 @@ scripts/package-linux-pkgs.sh 0.2.0 amd64 dist/obelo_0.2.0_linux_amd64/obelo dis
 # 3. macOS .dmg (on macOS; add OBELO_ALLOW_HDIUTIL_FALLBACK=1 if create-dmg is not installed):
 scripts/package-macos-dmg.sh 0.2.0 dist/obelo_0.2.0_darwin_arm64.tar.gz dist
 
-# 4. Homebrew formula render:
-scripts/render-homebrew-formula.sh 0.2.0 <64-char-sha256> /tmp/obelo.rb
+# 4. Homebrew formula render (arm64 + amd64 SHA-256s):
+scripts/render-homebrew-formula.sh 0.2.0 <arm64-64-char-sha256> <amd64-64-char-sha256> /tmp/obelo.rb
 ```
 
 On Windows (requires Go and Inno Setup 6 `ISCC.exe`):

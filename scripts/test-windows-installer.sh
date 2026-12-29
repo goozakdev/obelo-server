@@ -41,6 +41,7 @@ check(not non_ascii, f"obelo.iss contains non-ASCII characters (risk of ANSI moj
 # 2. Required sections and preprocessor defines.
 required_defines = [
     "MyAppVersion",
+    "MyArch",
     "MyStageDir",
     "MyOutputDir",
     "MyOutputBaseFilename",
@@ -49,6 +50,11 @@ required_defines = [
 ]
 for d in required_defines:
     check(f"#ifndef {d}" in iss_text, f"obelo.iss missing #ifndef {d}")
+check('#define MyArch "amd64"' in iss_text, 'obelo.iss missing default #define MyArch "amd64"')
+check(
+    '#define MyOutputBaseFilename "obelo_" + MyAppVersion + "_windows_" + MyArch + "_setup"' in iss_text,
+    'obelo.iss MyOutputBaseFilename default must interpolate MyArch',
+)
 
 required_sections = [
     "[Setup]",
@@ -70,8 +76,14 @@ for sec in required_sections:
 # 3. Verify [Setup] metadata and Inno Setup 6 rules.
 check(re.search(r"^AppId=\{\{[0-9A-Fa-f-]{36}\}\s*$", iss_text, re.M) is not None,
       "obelo.iss AppId must be a fixed GUID with escaped opening '{{' and single closing '}'")
+check('#if MyArch == "arm64"' in iss_text, 'obelo.iss missing #if MyArch == "arm64" branch')
+check("ArchitecturesAllowed=arm64" in iss_text, "obelo.iss missing ArchitecturesAllowed=arm64")
+check("ArchitecturesInstallIn64BitMode=arm64" in iss_text, "obelo.iss missing ArchitecturesInstallIn64BitMode=arm64")
+check('#elif MyArch == "amd64"' in iss_text, 'obelo.iss missing #elif MyArch == "amd64" branch')
 check("ArchitecturesAllowed=x64compatible" in iss_text, "obelo.iss missing ArchitecturesAllowed=x64compatible")
 check("ArchitecturesInstallIn64BitMode=x64compatible" in iss_text, "obelo.iss missing ArchitecturesInstallIn64BitMode=x64compatible")
+check('#error "Unsupported MyArch (expected amd64 or arm64)"' in iss_text,
+      "obelo.iss missing #error guard for unsupported MyArch")
 check("PrivilegesRequired=admin" in iss_text, "obelo.iss missing PrivilegesRequired=admin")
 check("DefaultDirName={autopf}\\Obelo" in iss_text, "obelo.iss missing DefaultDirName={autopf}\\Obelo")
 check("UninstallDisplayIcon={app}\\obelo.ico" in iss_text, "obelo.iss missing UninstallDisplayIcon={app}\\obelo.ico")
@@ -99,11 +111,13 @@ check(m_val and f"RUN_REG_VALUE = '{m_val.group(1)}'" in iss_text, "RUN_REG_VALU
 code_idx = iss_text.index("[Code]")
 code_text = iss_text[code_idx + len("[Code]"):]
 
-# Ensure no INI-style ';' line comments leaked into Pascal [Code].
+# Ensure no INI-style ';' line comments or leading '#' ISPP directives leaked into Pascal [Code].
 for lineno, line in enumerate(code_text.splitlines(), start=iss_text[:code_idx].count("\n") + 2):
     stripped = line.lstrip()
     if stripped.startswith(";"):
         errors.append(f"obelo.iss:{lineno}: INI-style ';' comment inside [Code] Pascal section (use '//')")
+    if stripped.startswith("#"):
+        errors.append(f"obelo.iss:{lineno}: line starting with '#' inside [Code] is parsed by ISPP")
 
 # Strip Pascal comments and single-quoted string literals before checking block balance.
 def strip_pascal_strings_and_comments(src: str) -> str:
@@ -204,6 +218,20 @@ check(r"\\server\share\Media" in env_raw.decode("utf-8"), "packaging/windows/obe
 ps1_text = ps1_path.read_text("utf-8")
 for d in required_defines:
     check(f"/D{d}=" in ps1_text, f"package-windows-installer.ps1 missing /D{d}= argument for ISCC.exe")
+check('[ValidateSet("amd64", "arm64")]' in ps1_text,
+      'package-windows-installer.ps1 missing [ValidateSet("amd64", "arm64")] on -Arch')
+check('[string]$Arch = "amd64"' in ps1_text,
+      'package-windows-installer.ps1 missing optional [string]$Arch = "amd64" parameter')
+check('rsrc_windows_${Arch}.syso' in ps1_text,
+      'package-windows-installer.ps1 must target rsrc_windows_${Arch}.syso')
+check('--arch $Arch' in ps1_text,
+      'package-windows-installer.ps1 must pass --arch $Arch to genrsrc')
+check('$env:GOARCH = $Arch' in ps1_text,
+      'package-windows-installer.ps1 must set $env:GOARCH = $Arch when building obelo-tray')
+check('obelo_${trimmedVersion}_windows_${Arch}_setup' in ps1_text,
+      'package-windows-installer.ps1 must name output obelo_${trimmedVersion}_windows_${Arch}_setup')
+check('"/DMyArch=$Arch"' in ps1_text,
+      'package-windows-installer.ps1 must pass "/DMyArch=$Arch" to ISCC.exe')
 
 # Check PowerShell 5.1 compatibility: no PS7-only null-coalescing '??' or 3-arg Join-Path.
 check("??" not in ps1_text, "package-windows-installer.ps1 uses PS7-only '??' operator")
@@ -308,4 +336,33 @@ if command -v pwsh >/dev/null 2>&1; then
   '
 else
   echo "NOTE: pwsh not installed on host; skipped live PowerShell AST parse."
+fi
+
+if command -v go >/dev/null 2>&1; then
+  tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/obelo-win-installer-test.XXXXXX")
+  trap 'rm -rf "$tmp_dir"' EXIT
+  go_tmp_dir="$tmp_dir"
+  if command -v cygpath >/dev/null 2>&1; then
+    go_tmp_dir=$(cygpath -m "$tmp_dir")
+  fi
+
+  (
+    cd "$repo_root"
+    go run ./cmd/obelo-tray/genrsrc --version 0.2.0 --arch arm64 --out "$go_tmp_dir/rsrc_windows_arm64.syso"
+    python3 - "$tmp_dir/rsrc_windows_arm64.syso" <<'PY'
+import pathlib, struct, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) < 20:
+    raise SystemExit(f"FAIL: generated arm64 .syso too small ({len(data)} bytes)")
+machine = struct.unpack_from("<H", data, 0)[0]
+if machine != 0xAA64:
+    raise SystemExit(f"FAIL: expected ARM64 COFF machine 0xAA64, got 0x{machine:04X}")
+PY
+    CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags "-H=windowsgui" \
+      -o "$go_tmp_dir/obelo-tray-arm64.exe" ./cmd/obelo-tray
+    test -s "$tmp_dir/obelo-tray-arm64.exe"
+  )
+  echo "OK: verified windows/arm64 genrsrc COFF (0xAA64) and obelo-tray cross-compile."
+else
+  echo "NOTE: go not installed on host; skipped windows/arm64 genrsrc and obelo-tray cross-compile check."
 fi

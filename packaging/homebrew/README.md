@@ -1,17 +1,20 @@
 # Homebrew Packaging (`goozakdev/homebrew-tap`)
 
-Obelo is distributed for Apple Silicon Macs via the Homebrew tap repository
-`goozakdev/homebrew-tap` (tapped as `goozakdev/tap`).
+Obelo is distributed for both Apple Silicon (`arm64`) and Intel (`amd64`) Macs
+via the Homebrew tap repository `goozakdev/homebrew-tap` (tapped as
+`goozakdev/tap`).
 
 This directory holds the formula template (`obelo.rb.tmpl`). Release automation
 renders it with `scripts/render-homebrew-formula.sh` using the version and
-SHA-256 of `obelo_<version>_darwin_arm64.tar.gz` and commits the rendered
-formula to `Formula/obelo.rb` in `goozakdev/homebrew-tap`.
+SHA-256 digests of `obelo_<version>_darwin_arm64.tar.gz` and
+`obelo_<version>_darwin_amd64.tar.gz`, and commits the rendered formula to
+`Formula/obelo.rb` in `goozakdev/homebrew-tap`.
 
 ## Design Notes
 
 - **Why the formula omits bundled `ffmpeg`/`ffprobe`:** The standalone
-  `obelo_<version>_darwin_arm64.tar.gz` archive bundles static `ffmpeg` and
+  `obelo_<version>_darwin_arm64.tar.gz` and
+  `obelo_<version>_darwin_amd64.tar.gz` archives bundle static `ffmpeg` and
   `ffprobe` binaries for direct tarball users. The Homebrew formula intentionally
   installs only `bin.install "obelo"` and declares `depends_on "ffmpeg"` instead:
   installing the archive's `ffmpeg`/`ffprobe` into `bin/` would collide with
@@ -41,7 +44,7 @@ goozakdev/homebrew-tap/
 # Obelo Homebrew Tap
 
 Homebrew formula for [Obelo](https://github.com/goozakdev/obelo-server), a
-self-hosted media server for movies, TV, and music (macOS Apple Silicon).
+self-hosted media server for movies, TV, and music (macOS Apple Silicon and Intel).
 
 ## Install
 
@@ -101,16 +104,17 @@ For `.github/workflows/release.yml` in `goozakdev/obelo-server` to update
 ### 1. Render the formula locally
 
 ```sh
-scripts/render-homebrew-formula.sh 0.2.0 <64-char-sha256> /tmp/obelo.rb
+scripts/render-homebrew-formula.sh 0.2.0 <arm64-sha256> <amd64-sha256> /tmp/obelo.rb
 ```
 
+Omit the 4th argument (`[out-path]`) to write the rendered formula to stdout.
 A leading `v` on the version (for example, `v0.2.0`) is accepted and stripped
 automatically.
 
 ### 2. Validate syntax, style, and audit
 
 ```sh
-ruby -c /tmp/obelo.rb
+ruby -wc /tmp/obelo.rb
 HOMEBREW_NO_AUTO_UPDATE=1 brew style /tmp/obelo.rb
 HOMEBREW_NO_AUTO_UPDATE=1 brew audit --formula /tmp/obelo.rb
 ```
@@ -124,9 +128,10 @@ scripts/test-homebrew-formula.sh
 
 ### 3. Test installation and `brew services` locally
 
-Because the formula installs the prebuilt `darwin_arm64` release archive, point
-a rendered formula at a published release (or a local `file://` URL while
-testing an unreleased tarball) and install it through a local tap or directly:
+Because the formula installs the prebuilt `darwin_arm64` (Apple Silicon) or
+`darwin_amd64` (Intel) release archive, point a rendered formula at a published
+release (or a local `file://` URL while testing an unreleased tarball) and
+install it through a local tap or directly:
 
 ```sh
 # Install from a rendered formula file (use --build-from-source when testing

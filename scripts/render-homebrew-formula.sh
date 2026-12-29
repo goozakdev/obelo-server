@@ -1,21 +1,28 @@
 #!/bin/sh
-# Render packaging/homebrew/obelo.rb.tmpl into a Homebrew formula file.
+# Render packaging/homebrew/obelo.rb.tmpl into a Homebrew formula file or stdout.
 #
-#   usage: scripts/render-homebrew-formula.sh <version> <sha256> <out-file>
+#   usage: scripts/render-homebrew-formula.sh <version> <arm64-sha256> <amd64-sha256> [out-path]
 #
 # <version> may optionally start with a leading "v" (which is stripped).
-# <sha256> must be a 64-character hexadecimal SHA-256 digest.
-# Writes <out-file> atomically and fails if any {{...}} placeholders remain.
+# <arm64-sha256> and <amd64-sha256> must each be a 64-character hexadecimal SHA-256 digest.
+# When [out-path] is provided, writes atomically to [out-path]; when omitted, writes to stdout.
+# Fails if any {{...}} placeholders remain.
 set -eu
 
-if [ $# -ne 3 ]; then
-  echo "usage: $0 <version> <sha256> <out-file>" >&2
+if [ $# -lt 3 ] || [ $# -gt 4 ]; then
+  echo "usage: $0 <version> <arm64-sha256> <amd64-sha256> [out-path]" >&2
   exit 2
 fi
 
 raw_version=$1
-raw_sha256=$2
-out_file=$3
+raw_sha256_arm64=$2
+raw_sha256_amd64=$3
+has_out_file=0
+out_file=""
+if [ $# -eq 4 ]; then
+  has_out_file=1
+  out_file=$4
+fi
 
 # Strip an optional leading "v" (e.g. "v0.2.0" -> "0.2.0").
 version=${raw_version#v}
@@ -33,21 +40,28 @@ case "$version" in
     ;;
 esac
 
-# Normalize hex digits to lowercase and validate exact 64-character SHA-256.
-sha256=$(printf '%s' "$raw_sha256" | tr 'A-F' 'a-f')
-case "$sha256" in
-  '' | *[!0-9a-f]*)
-    echo "render-homebrew-formula: invalid sha256 (must be 64 hex chars): $raw_sha256" >&2
+validate_sha256() {
+  label=$1
+  raw=$2
+  norm=$(printf '%s' "$raw" | tr 'A-F' 'a-f')
+  case "$norm" in
+    '' | *[!0-9a-f]*)
+      echo "render-homebrew-formula: invalid ${label} sha256 (must be 64 hex chars): $raw" >&2
+      exit 2
+      ;;
+  esac
+  if [ "${#norm}" -ne 64 ]; then
+    echo "render-homebrew-formula: invalid ${label} sha256 length (${#norm}, expected 64): $raw" >&2
     exit 2
-    ;;
-esac
-if [ "${#sha256}" -ne 64 ]; then
-  echo "render-homebrew-formula: invalid sha256 length (${#sha256}, expected 64): $raw_sha256" >&2
-  exit 2
-fi
+  fi
+  printf '%s' "$norm"
+}
 
-if [ -z "$out_file" ]; then
-  echo "render-homebrew-formula: out-file must not be empty" >&2
+sha256_arm64=$(validate_sha256 arm64 "$raw_sha256_arm64")
+sha256_amd64=$(validate_sha256 amd64 "$raw_sha256_amd64")
+
+if [ "$has_out_file" -eq 1 ] && [ -z "$out_file" ]; then
+  echo "render-homebrew-formula: out-path must not be empty" >&2
   exit 2
 fi
 
@@ -58,15 +72,19 @@ if [ ! -f "$template" ]; then
   exit 1
 fi
 
-out_dir=$(dirname -- "$out_file")
-mkdir -p -- "$out_dir"
-
-tmp=$(mktemp "$out_dir/.obelo.rb.tmp.XXXXXX")
+if [ "$has_out_file" -eq 1 ]; then
+  out_dir=$(dirname -- "$out_file")
+  mkdir -p -- "$out_dir"
+  tmp=$(mktemp "$out_dir/.obelo.rb.tmp.XXXXXX")
+else
+  tmp=$(mktemp "${TMPDIR:-/tmp}/.obelo.rb.tmp.XXXXXX")
+fi
 trap 'rm -f -- "$tmp"' EXIT INT TERM
 
 sed \
   -e "s|{{VERSION}}|$version|g" \
-  -e "s|{{SHA256}}|$sha256|g" \
+  -e "s|{{SHA256_ARM64}}|$sha256_arm64|g" \
+  -e "s|{{SHA256_AMD64}}|$sha256_amd64|g" \
   "$template" > "$tmp"
 
 if grep -q '{{[^}]*}}' "$tmp" || grep -q '{{' "$tmp" || grep -q '}}' "$tmp"; then
@@ -74,6 +92,10 @@ if grep -q '{{[^}]*}}' "$tmp" || grep -q '{{' "$tmp" || grep -q '}}' "$tmp"; the
   exit 1
 fi
 
-chmod 644 "$tmp"
-mv -f -- "$tmp" "$out_file"
-trap - EXIT INT TERM
+if [ "$has_out_file" -eq 1 ]; then
+  chmod 644 "$tmp"
+  mv -f -- "$tmp" "$out_file"
+  trap - EXIT INT TERM
+else
+  cat -- "$tmp"
+fi

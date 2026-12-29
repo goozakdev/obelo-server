@@ -1,55 +1,52 @@
 # Docker build
 
-Multi-stage image that builds the media server for **linux/amd64** from source:
-the React/Vite SPA is bundled first, embedded into the Go binary (`go:embed`,
-ADR-0012), and the result runs on a slim Debian image with `ffmpeg` and the GPU
-userspace for every hardware backend Obelo supports
+Multi-stage, multi-arch image that builds the media server for **`linux/amd64`**
+and **`linux/arm64`** from source: the React/Vite SPA is bundled first, embedded
+into the Go binary (`go:embed`, ADR-0012), and the result runs on a slim Debian
+glibc image with `ffmpeg` and GPU userspace support
 ([ADR-0042](../docs/adr/0042-glibc-runtime-base-for-hardware-transcoding.md)).
+
+Official GHCR images (`ghcr.io/goozakdev/obelo-server:latest` and `:<version>`)
+are published as multi-arch manifest lists covering both `linux/amd64` and
+`linux/arm64`, built and verified natively on both architectures by
+`.github/workflows/release.yml`.
 
 ## Build
 
 The build context is the **repository root**, not this directory:
 
 ```sh
-docker build --platform linux/amd64 -f docker/Dockerfile -t obelo .
+docker build -f docker/Dockerfile -t obelo .
 ```
 
-**Pass `--platform linux/amd64`.** It is not optional on an arm64 host, and
-omitting it fails in a way that looks like success. The Dockerfile's
-`FROM --platform=linux/amd64` pins the runtime stage's *base image*, so the
-content is always amd64 (amd64 Debian, and a `GOARCH=amd64` Go binary that
-cross-compiles because it is pure Go, no CGO). But it does **not** set the
-platform BuildKit stamps on the output manifest descriptor — that comes from the
-build request, which defaults to the build host:
+This builds **natively for your host's architecture** (e.g. `linux/arm64` on
+Apple Silicon or ARM Linux, `linux/amd64` on x86-64). The JS bundle and WASM
+plugins build on `$BUILDPLATFORM`, Go cross-compiles to `GOARCH=$TARGETARCH`
+(pure Go, no CGO), and BuildKit selects the matching `debian:trixie-slim`
+runtime base and manifest descriptor automatically.
 
-| build command on an arm64 Mac | manifest descriptor | image config |
-| ----------------------------- | ------------------- | ------------ |
-| `docker build`                | **`linux/arm64`**   | `amd64`      |
-| `docker build --platform linux/amd64` | `linux/amd64` | `amd64`   |
+To cross-build for a specific architecture, pass `--platform`:
 
-Both produce the *identical* manifest — only the label differs. `docker run`
-reads the **config**, so an unlabelled build runs fine locally and even reports
-itself as amd64; `docker push` and `docker pull` select on the **descriptor**, so
-the registry ends up serving an "arm64 image" that is really amd64 bytes, and
-`amd64` hosts are told no image is available for their platform.
+```sh
+docker build --platform linux/amd64 -f docker/Dockerfile -t obelo .
+docker build --platform linux/arm64 -f docker/Dockerfile -t obelo .
+```
 
-Verify before you trust it — read the `└─` line, not `docker inspect`:
+To build a multi-arch manifest list covering both architectures with buildx:
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t obelo . --push
+```
+
+Verify the resulting image platform(s) with:
 
 ```sh
 docker image ls --tree obelo
-# obelo   <id>   223MB   223MB
-# └─ linux/amd64   <-- must say amd64; `docker inspect .Architecture` says amd64 either way
+# obelo   <id>   ...
+# └─ linux/amd64   (or linux/arm64, or both for a multi-arch index)
 ```
 
-If your Docker can't run amd64 images locally, that is fine — you can still build
-and push them. Use buildx to build and push in one step without loading the image
-into your local daemon:
-
-```sh
-docker buildx build --platform linux/amd64 -f docker/Dockerfile -t obelo . --load
-```
-
-Either command produces a **credential-free** image: no default TMDB/fanart.tv keys
+These commands produce a **credential-free** image: no default TMDB/fanart.tv keys
 are bundled, and the server uses BYOK (bring-your-own-key) exactly as a
 `make build` binary does. That is the correct result for everyone who is not the
 maintainer cutting an official image.
@@ -70,7 +67,7 @@ A finished image installs seven plugins on its first boot, and says so. The
 quickest check needs no login and no volume that outlives it:
 
 ```sh
-docker run -d --name obelo-verify --platform linux/amd64 obelo >/dev/null
+docker run -d --name obelo-verify obelo >/dev/null
 sleep 5
 docker logs obelo-verify 2>&1 | grep 'shipped with this server and was installed'
 docker rm -f obelo-verify >/dev/null
@@ -87,10 +84,10 @@ and the server starts and serves perfectly well without them.
 make check-amd64      # needs a running Docker daemon
 ```
 
-This image is **amd64**, and the machine you build it on very likely is not.
-`make check` — the everyday gate — runs the Go suite twice, but both times on the
-host's architecture. For everything except plugins that is the same code: pure
-Go, no CGO, one compiler.
+Official releases ship for both **`linux/amd64`** and **`linux/arm64`**, while
+`make check` — the everyday gate — runs the Go suite on your host's architecture
+only. For everything except plugins that is the same code: pure Go, no CGO, one
+compiler.
 
 An **Installed plugin** is the exception, and it is not a small one. It is a
 WebAssembly module compiled *at run time* by wazero, which selects a **different
@@ -139,13 +136,13 @@ export OBELO_BOOTSTRAP_TMDB_KEY=<tmdb v3 api key>
 export OBELO_BOOTSTRAP_FANART_KEY=<fanart.tv project key>
 export OBELO_APP_ENC_KEY=<base64 AES-256-GCM key>
 
-docker build --platform linux/amd64 -f docker/Dockerfile \
+docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile \
   --secret id=tmdb_key,env=OBELO_BOOTSTRAP_TMDB_KEY \
   --secret id=fanart_key,env=OBELO_BOOTSTRAP_FANART_KEY \
   --secret id=app_enc_key,env=OBELO_APP_ENC_KEY \
   --build-arg OBELO_ROTATION_URL=https://<rotation-host>/v1/keys \
   --build-arg CACHE_EPOCH=$(date +%Y-%m-%d) \
-  -t ghcr.io/goozakdev/obelo-server:latest .
+  -t ghcr.io/goozakdev/obelo-server:latest --push .
 ```
 
 **Recommended: fetch the envelope at build time.** Instead of the two provider-key
@@ -154,12 +151,12 @@ secrets, pass the published rotation URL and only the encryption-key secret:
 ```sh
 export OBELO_APP_ENC_KEY=<base64 AES-256-GCM key>
 
-docker build --platform linux/amd64 -f docker/Dockerfile \
+docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile \
   --secret id=app_enc_key,env=OBELO_APP_ENC_KEY \
   --build-arg OBELO_ROTATION_URL=https://<rotation-host>/v1/keys \
   --build-arg OBELO_BOOTSTRAP_ENVELOPE_URL=https://<rotation-host>/v1/keys \
   --build-arg CACHE_EPOCH=$(date +%Y-%m-%d) \
-  -t ghcr.io/goozakdev/obelo-server:latest .
+  -t ghcr.io/goozakdev/obelo-server:latest --push .
 ```
 
 The build downloads the envelope, fails if the fetch errors or the payload does not
@@ -229,31 +226,28 @@ export OBELO_RELEASE_PUBLIC_KEY=<the matching base64 PUBLIC key>
 
 ### Publishing an official image
 
-Official release images are built, verified, and pushed automatically by
-`.github/workflows/release.yml` (`publish-docker`) whenever a `v*` tag is pushed
-— publishing `ghcr.io/goozakdev/obelo-server:<version>` and `:latest` (with
-`VERSION` stamped into `internal/server.Version` via `--build-arg VERSION=...`).
-Ensure the GHCR package grants Actions **Write** access to
-`goozakdev/obelo-server` under
+Official release images are built, verified natively on both `linux/amd64` and
+`linux/arm64`, and published automatically by `.github/workflows/release.yml`
+whenever a `v*` tag is pushed — publishing multi-arch manifest lists at
+`ghcr.io/goozakdev/obelo-server:<version>` and `:latest` (with `VERSION` stamped
+into `internal/server.Version` via `--build-arg VERSION=...`). Ensure the GHCR
+package grants Actions **Write** access to `goozakdev/obelo-server` under
 `https://github.com/users/goozakdev/packages/container/obelo-server/settings`.
 
-If you need to build and push manually, run these five checks **before**
-`docker push`. Each one covers a failure that looks like success locally.
+If you need to build and verify a single-arch image locally before pushing, run
+these five checks **before** pushing. Each one covers a failure that looks like
+success locally.
 
 ```sh
-# 0. ARCHITECTURE — the suite has to have RUN on amd64, not merely compiled for it.
+# 0. ARCHITECTURE — the suite has to have RUN on amd64 as well as arm64.
 make check-amd64                     # see "Before you build" above; needs Docker
 # `make check` is green on an arm64 laptop whether or not wazero's amd64 backend
 # works, because it never runs it. This is the check that does.
 
 TAG=ghcr.io/goozakdev/obelo-server:latest
 
-# 1. PLATFORM — the descriptor must say amd64, not just the config.
-docker image ls --tree "$TAG"        # read the `└─` line
-#   └─ linux/amd64        <- correct
-#   └─ linux/arm64        <- WRONG: rebuild with --platform linux/amd64
-# `docker inspect --format '{{.Architecture}}'` prints amd64 in BOTH cases. It is
-# not a check; it is the field that hid this bug.
+# 1. PLATFORM — confirm the manifest descriptor matches the target platform(s).
+docker image ls --tree "$TAG"        # read the `└─` line(s): linux/amd64 and/or linux/arm64
 
 # 2. CREDENTIALS — the key you think you shipped is the key in the binary.
 docker create --name obelo-verify "$TAG" >/dev/null
@@ -271,10 +265,10 @@ strings ./obelo-check | grep -c 'obelo-spa-placeholder'    # must be 0
 # The Docker build produces its own bundle in stage 1; this is the only check that
 # sees it.
 
-# 4. PROVIDERS — the image must carry the seven Bundled plugins, and install them.
-docker run -d --name obelo-verify --platform linux/amd64 "$TAG" >/dev/null
+# 4. PROVIDERS — the image must carry the Bundled plugins, and install them.
+docker run -d --name obelo-verify "$TAG" >/dev/null
 sleep 5
-docker logs obelo-verify 2>&1 | grep -c 'shipped with this server and was installed'   # 7
+docker logs obelo-verify 2>&1 | grep -c 'shipped with this server and was installed'
 docker rm -f obelo-verify >/dev/null
 # internal/bundled/modules/ is gitignored BUILD OUTPUT. A Dockerfile that lost its
 # `plugins` stage still builds, still boots, still scans — and enriches nothing,
@@ -284,9 +278,9 @@ docker rm -f obelo-verify >/dev/null
 rm ./obelo-check
 ```
 
-Then push. **No `--platform` flag on the push** — if step 1 passed, the image is
-already a correctly-labelled single-platform amd64 manifest, and `docker push
---platform` only strips the attestation manifest for no benefit:
+Then push (or push both architectures as a multi-arch manifest list via
+`docker buildx build --platform linux/amd64,linux/arm64 ... --push` or
+`docker buildx imagetools create`):
 
 ```sh
 docker push "$TAG"
@@ -306,7 +300,7 @@ namespace — so a repo rename silently un-publishes your image:
 TOK=$(curl -s "https://ghcr.io/token?scope=repository:goozakdev/obelo-server:pull&service=ghcr.io" \
       | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOK" \
-  -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json' \
   https://ghcr.io/v2/goozakdev/obelo-server/manifests/latest
 # 200 = public. 403 = private: flip it at
 #   https://github.com/users/goozakdev/packages/container/obelo-server/settings
@@ -391,9 +385,20 @@ it. That is a same-host artifact, not a server fault.
 
 ## Hardware transcoding
 
-The image ships the userspace for all three Linux backends ADR-0009 names —
-NVENC, VAAPI, and QSV. Installing it is only half the job: the container also
-has to be able to reach the card, and that differs per vendor.
+Hardware transcoding userspace varies by architecture:
+
+- **`linux/amd64`**: ships userspace for all three Linux backends ADR-0009 names
+  — **NVENC** (via NVIDIA Container Toolkit), **VAAPI** (`mesa-va-drivers` and
+  `intel-media-va-driver`), and **Intel QSV** (`libvpl2` and `libmfx-gen1.2`),
+  plus CPU (`libx264`) fallback.
+- **`linux/arm64`**: ships CPU (`libx264`) plus `mesa-va-drivers` and glibc
+  `ffmpeg` for compatible GPU passthrough (e.g. VAAPI or NVIDIA where supported
+  by the host). Intel QSV/iHD packages (`intel-media-va-driver`, `libvpl2`,
+  `libmfx-gen1.2`) are x86-only in Debian and are omitted from the `linux/arm64`
+  image.
+
+Installing userspace is only half the job: the container also has to be able to
+reach the card, and that differs per vendor.
 
 Whatever you pass, `OBELO_HARDWARE_ACCEL` is only a *preference* (and defaults
 to `auto`, which probes NVENC → VAAPI → QSV and falls back to CPU when none
