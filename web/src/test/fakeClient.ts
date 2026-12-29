@@ -6,10 +6,19 @@
 
 import { ApiClient } from "../api/client";
 import { memoryTokenStore } from "../api/token";
+import type { DirectoryListing } from "../api/types";
 
 /** A route table keyed by "METHOD path" (path WITHOUT the /api/v1 prefix, with
  * the query string). The value produces a fake Response. */
 export type Routes = Record<string, () => Response>;
+
+/** Default stub response for `GET /filesystem/directories` when a test does not
+ * override the route explicitly. */
+export const DEFAULT_DIRECTORY_LISTING: DirectoryListing = {
+  path: "/",
+  roots: [{ label: "/", path: "/" }],
+  directories: [],
+};
 
 /** JSON Response with status 200 (or a given status). */
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -39,10 +48,13 @@ export function fakeClient(routes: Routes): ApiClient {
     const path = url.replace(/^.*\/api\/v1/, "");
     const key = `${method} ${path}`;
     const handler = routes[key];
-    if (!handler) {
-      return errorResponse(404, "NOT_FOUND", `no fake route for ${key}`);
+    if (handler) {
+      return handler();
     }
-    return handler();
+    if (key === "GET /filesystem/directories") {
+      return jsonResponse(DEFAULT_DIRECTORY_LISTING);
+    }
+    return errorResponse(404, "NOT_FOUND", `no fake route for ${key}`);
   };
 
   return new ApiClient({

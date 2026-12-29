@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { EnrichmentPolicy, Library } from "../api/types";
+import type { DirectoryListing, EnrichmentPolicy, Library } from "../api/types";
 
 // EditLibraryDialog is TABBED (ADR-0027): a "General" tab (rename / add-folder) and
 // a "Metadata Providers" tab (the per-Library Enrichment policy). Delete is NOT
@@ -11,13 +11,13 @@ import type { EnrichmentPolicy, Library } from "../api/types";
 // first shown, not on dialog open. The full policy-panel behavior lives in
 // EnrichmentPolicyPanel.test.tsx; here we only assert the panel mounts + loads.
 
-const { updateLibrary, getEnrichmentPolicy, updateEnrichmentPolicy } = vi.hoisted(
-  () => ({
+const { updateLibrary, getEnrichmentPolicy, updateEnrichmentPolicy, browseDirectories } =
+  vi.hoisted(() => ({
     updateLibrary: vi.fn(),
     getEnrichmentPolicy: vi.fn(),
     updateEnrichmentPolicy: vi.fn(),
-  }),
-);
+    browseDirectories: vi.fn(),
+  }));
 
 vi.mock("../api/client", async () => {
   const actual = await vi.importActual<typeof import("../api/client")>("../api/client");
@@ -27,6 +27,7 @@ vi.mock("../api/client", async () => {
       updateLibrary: (...a: unknown[]) => updateLibrary(...a),
       getEnrichmentPolicy: (...a: unknown[]) => getEnrichmentPolicy(...a),
       updateEnrichmentPolicy: (...a: unknown[]) => updateEnrichmentPolicy(...a),
+      browseDirectories: (...a: unknown[]) => browseDirectories(...a),
     },
   };
 });
@@ -63,9 +64,16 @@ function policy(over: Partial<EnrichmentPolicy> = {}): EnrichmentPolicy {
   };
 }
 
-function renderDialog(over: Partial<Library> = {}) {
+function renderDialog(
+  over: Partial<Library> = {},
+  callbacks: { onChanged?: () => void; onClose?: () => void } = {},
+) {
   return render(
-    <EditLibraryDialog library={lib(over)} onChanged={() => {}} onClose={() => {}} />,
+    <EditLibraryDialog
+      library={lib(over)}
+      onChanged={callbacks.onChanged ?? (() => {})}
+      onClose={callbacks.onClose ?? (() => {})}
+    />,
   );
 }
 
@@ -80,6 +88,7 @@ beforeEach(() => {
   updateLibrary.mockReset();
   getEnrichmentPolicy.mockReset();
   updateEnrichmentPolicy.mockReset();
+  browseDirectories.mockReset();
 });
 
 describe("EditLibraryDialog tabs", () => {
@@ -149,5 +158,91 @@ describe("EditLibraryDialog tabs", () => {
     const panel = await screen.findByTestId("enrichment-policy-panel");
     expect(within(panel).getByTestId("authoritative-select")).toBeInTheDocument();
     expect(within(panel).getByTestId("supplement-omdb")).toBeInTheDocument();
+  });
+});
+
+describe("EditLibraryDialog folder browser integration", () => {
+  const mediaListing: DirectoryListing = {
+    path: "/media",
+    parent: "/",
+    roots: [{ label: "/", path: "/" }],
+    directories: [{ name: "movies-4k", path: "/media/movies-4k", readable: true }],
+  };
+
+  const movies4kListing: DirectoryListing = {
+    path: "/media/movies-4k",
+    parent: "/media",
+    roots: [{ label: "/", path: "/" }],
+    directories: [],
+  };
+
+  it("opens FolderBrowserDialog from Browse, populates the add-folder input on Select, and keeps EditLibraryDialog open", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    browseDirectories
+      .mockResolvedValueOnce(mediaListing)
+      .mockResolvedValueOnce(movies4kListing);
+    renderDialog({}, { onClose });
+
+    await user.click(screen.getByTestId("edit-library-browse-folder"));
+    expect(await screen.findByTestId("folder-browser-dialog")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "movies-4k" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("folder-browser-current-path")).toHaveTextContent(
+        "/media/movies-4k",
+      ),
+    );
+
+    await user.click(screen.getByTestId("folder-browser-select"));
+
+    // Picker closed, input populated, EditLibraryDialog stayed open.
+    expect(screen.queryByTestId("folder-browser-dialog")).toBeNull();
+    expect(screen.getByTestId("edit-library-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("edit-library-add-folder-input")).toHaveValue(
+      "/media/movies-4k",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("passes the currently typed add-folder path as initialPath to FolderBrowserDialog", async () => {
+    const user = userEvent.setup();
+    browseDirectories.mockResolvedValueOnce(movies4kListing);
+    renderDialog();
+
+    await user.type(
+      screen.getByTestId("edit-library-add-folder-input"),
+      "/media/movies-4k",
+    );
+    await user.click(screen.getByTestId("edit-library-browse-folder"));
+
+    await waitFor(() =>
+      expect(browseDirectories).toHaveBeenCalledWith(
+        { path: "/media/movies-4k", showHidden: false },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it("keeps EditLibraryDialog open when FolderBrowserDialog is cancelled or closed via native close/ESC", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    browseDirectories.mockResolvedValue(mediaListing);
+    renderDialog({}, { onClose });
+
+    // Dismiss via Cancel button.
+    await user.click(screen.getByTestId("edit-library-browse-folder"));
+    await screen.findByRole("button", { name: "movies-4k" });
+    await user.click(screen.getByTestId("folder-browser-cancel"));
+    expect(screen.queryByTestId("folder-browser-dialog")).toBeNull();
+    expect(screen.getByTestId("edit-library-dialog")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Dismiss via native dialog close event (simulating browser close bubbling).
+    await user.click(screen.getByTestId("edit-library-browse-folder"));
+    const picker = await screen.findByTestId("folder-browser-dialog");
+    fireEvent(picker, new Event("close", { bubbles: true }));
+    expect(screen.queryByTestId("folder-browser-dialog")).toBeNull();
+    expect(screen.getByTestId("edit-library-dialog")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

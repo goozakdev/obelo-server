@@ -3572,3 +3572,49 @@ export interface OnlinePlayback {
    * server's ffmpeg encodes (absent reads as progressive). */
   format?: "progressive" | "hls";
 }
+
+// --- Admin: server filesystem browser --------------------------------------
+
+/** One quick-navigation shortcut returned by `GET /api/v1/filesystem/directories`
+ * (e.g. Home, `/`, or a Windows drive root like `C:\`). */
+export interface DirectoryRoot {
+  label: string;
+  path: string;
+}
+
+/** One child directory entry returned by `GET /api/v1/filesystem/directories`. */
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  readable: boolean;
+}
+
+/** Raw response shape of `GET /api/v1/filesystem/directories` (Admin). */
+export interface DirectoryListingRaw {
+  path?: string;
+  parent?: string;
+  roots?: DirectoryRoot[] | null;
+  directories?: DirectoryEntry[] | null;
+}
+
+/** Normalized response of `GET /api/v1/filesystem/directories` (Admin).
+ * - `path` is `""` at the Windows virtual drives-list level.
+ * - `parent` is `undefined` at POSIX `/` or the Windows drives-list level, and
+ *   `""` at a Windows drive root (e.g. `C:\`) so navigating up returns to the
+ *   drives list via `?path=`. */
+export interface DirectoryListing {
+  path: string;
+  parent?: string;
+  roots: DirectoryRoot[];
+  directories: DirectoryEntry[];
+}
+
+/** Query options for `GET /api/v1/filesystem/directories`. */
+export interface BrowseDirectoriesOptions {
+  /** Absolute path to browse. Omit (`undefined`) to let the server pick its
+   * default starting directory (Home, falling back to `/` or Windows drives);
+   * pass `""` explicitly (`?path=`) to browse the Windows virtual drives list. */
+  path?: string;
+  /** Include dot-prefixed / OS-hidden directories when true. Defaults to false. */
+  showHidden?: boolean;
+}

@@ -36,6 +36,14 @@ test.describe.serial("first-run, login, logout, and the 401 path", () => {
     await page.getByTestId("setup-password").fill(ADMIN_PASS);
     await page.getByTestId("setup-submit").click();
 
+    // The e2e server pre-seeds enrichment consent (boot-server.mjs), so the
+    // metadata step is skipped and onboarding advances straight to Step 3:
+    // Add Libraries. Click Done (0 libraries added) to finish onboarding and
+    // enter the app without polluting downstream specs' library state.
+    await expect(page.getByTestId("setup-libraries-step")).toBeVisible();
+    await expect(page.getByTestId("add-library-kind-picker")).toBeVisible();
+    await page.getByTestId("setup-libraries-done").click();
+
     await expect(page.getByTestId("home-screen")).toBeVisible();
     await expect(page.getByTestId("current-user")).toHaveText(ADMIN_USER);
     // Admin role → the admin-only link is visible (role gate), and /admin loads.

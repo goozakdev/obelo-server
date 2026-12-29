@@ -47,6 +47,8 @@ import type {
   CollectionRaw,
   CollectionSummary,
   CollectionSummaryRaw,
+  DirectoryListing,
+  DirectoryListingRaw,
   Edition,
   EditionRaw,
   EnrichmentAttentionTitle,
@@ -905,4 +907,28 @@ export function normalizeSeriesSlots(raw: SeriesSlotsRaw): SeriesSlots {
     group: raw.group ? { number: raw.group.number ?? 0 } : undefined,
     slots: (raw.slots ?? []).map(normalizeMatcherSlot),
   };
+}
+
+/** Normalize `GET /api/v1/filesystem/directories`. Preserves `parent === ""`
+ * (the Windows drive-root parent pointing to the virtual drives list) while
+ * leaving `parent` undefined when omitted by the server. */
+export function normalizeDirectoryListing(
+  raw: DirectoryListingRaw,
+): DirectoryListing {
+  const listing: DirectoryListing = {
+    path: raw?.path ?? "",
+    roots: (raw?.roots ?? []).map((r) => ({
+      label: r.label ?? "",
+      path: r.path ?? "",
+    })),
+    directories: (raw?.directories ?? []).map((d) => ({
+      name: d.name ?? "",
+      path: d.path ?? "",
+      readable: d.readable ?? false,
+    })),
+  };
+  if (raw?.parent !== undefined) {
+    listing.parent = raw.parent;
+  }
+  return listing;
 }

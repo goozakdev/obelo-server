@@ -7,6 +7,7 @@ import {
   normalizeCollection,
   normalizeCollectionDetail,
   normalizeCollectionSummary,
+  normalizeDirectoryListing,
   normalizeEnrichmentAttentionTitle,
   normalizeNeedsReviewItem,
   normalizeHome,
@@ -57,6 +58,9 @@ import type {
   CreateUserInput,
   Device,
   DevicesResponse,
+  BrowseDirectoriesOptions,
+  DirectoryListing,
+  DirectoryListingRaw,
   EnrichmentAttentionTitle,
   EnrichmentAttentionTitleRaw,
   EnrichmentCandidatesResult,
@@ -448,6 +452,31 @@ export class ApiClient {
       method: "DELETE",
       signal,
     });
+  }
+
+  /** `GET /api/v1/filesystem/directories` (Admin) — list subdirectories on the
+   * server host for the folder browser modal.
+   *
+   * Distinguishes `options.path === undefined` (omitted from the query string so
+   * the server defaults to Home) from `options.path === ""` (sends `?path=` so
+   * Windows lists its virtual drives-list level when navigating up from `C:\`). */
+  async browseDirectories(
+    options: BrowseDirectoriesOptions = {},
+    signal?: AbortSignal,
+  ): Promise<DirectoryListing> {
+    const params = new URLSearchParams();
+    if (options.path !== undefined) {
+      params.set("path", options.path);
+    }
+    if (options.showHidden) {
+      params.set("showHidden", "true");
+    }
+    const qs = params.toString();
+    const res = await this.request<DirectoryListingRaw>(
+      `/filesystem/directories${qs ? `?${qs}` : ""}`,
+      { signal },
+    );
+    return normalizeDirectoryListing(res);
   }
 
   /** `POST /api/v1/libraries/{id}/scan` (Admin) — trigger a scan. Incremental by
@@ -3111,6 +3140,10 @@ export type {
   DecisionStream,
   Device,
   DeviceProfile,
+  BrowseDirectoriesOptions,
+  DirectoryEntry,
+  DirectoryListing,
+  DirectoryRoot,
   Edition,
   EnrichmentAttentionTitle,
   EpisodeContext,

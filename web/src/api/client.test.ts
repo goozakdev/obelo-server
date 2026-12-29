@@ -609,3 +609,83 @@ describe("ApiClient artwork pick (the typed flag)", () => {
     expect(e).toEqual({ role: "poster", url: "http://nas/a.jpg", typed: true });
   });
 });
+
+describe("ApiClient.browseDirectories", () => {
+  it("omits query params when options are absent so the server defaults to Home", async () => {
+    let capturedUrl = "";
+    const fetchImpl = (async (url: string) => {
+      capturedUrl = url;
+      return new Response(
+        JSON.stringify({
+          path: "/home/operator",
+          parent: "/home",
+          roots: [
+            { label: "Home", path: "/home/operator" },
+            { label: "/", path: "/" },
+          ],
+          directories: [{ name: "Media", path: "/home/operator/Media", readable: true }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = new ApiClient({ tokenStore: memoryTokenStore("tok"), fetchImpl });
+    const res = await client.browseDirectories();
+
+    expect(capturedUrl).toBe("/api/v1/filesystem/directories");
+    expect(res).toEqual({
+      path: "/home/operator",
+      parent: "/home",
+      roots: [
+        { label: "Home", path: "/home/operator" },
+        { label: "/", path: "/" },
+      ],
+      directories: [{ name: "Media", path: "/home/operator/Media", readable: true }],
+    });
+  });
+
+  it("sends ?path= when path is empty string (Windows virtual drives list)", async () => {
+    let capturedUrl = "";
+    const fetchImpl = (async (url: string) => {
+      capturedUrl = url;
+      return new Response(
+        JSON.stringify({
+          path: "",
+          roots: [{ label: "C:\\", path: "C:\\" }],
+          directories: [{ name: "C:\\", path: "C:\\", readable: true }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = new ApiClient({ tokenStore: memoryTokenStore("tok"), fetchImpl });
+    const res = await client.browseDirectories({ path: "" });
+
+    expect(capturedUrl).toBe("/api/v1/filesystem/directories?path=");
+    expect(res.path).toBe("");
+    expect(res.parent).toBeUndefined();
+  });
+
+  it("encodes path and showHidden=true and preserves empty-string parent on Windows drive roots", async () => {
+    let capturedUrl = "";
+    const fetchImpl = (async (url: string) => {
+      capturedUrl = url;
+      return new Response(
+        JSON.stringify({
+          path: "C:\\",
+          parent: "",
+          roots: [{ label: "C:\\", path: "C:\\" }],
+          directories: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = new ApiClient({ tokenStore: memoryTokenStore("tok"), fetchImpl });
+    const res = await client.browseDirectories({ path: "C:\\", showHidden: true });
+
+    expect(capturedUrl).toBe("/api/v1/filesystem/directories?path=C%3A%5C&showHidden=true");
+    expect(res.parent).toBe("");
+    expect(res.directories).toEqual([]);
+  });
+});

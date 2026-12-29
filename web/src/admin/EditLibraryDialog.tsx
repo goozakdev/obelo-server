@@ -5,6 +5,7 @@ import type { Library } from "../api/types";
 import { LibraryKindIcon, libraryKindLabel } from "../browse/kindIcons";
 import { isLinked } from "../browse/LinkedMark";
 import EnrichmentPolicyPanel from "./EnrichmentPolicyPanel";
+import FolderBrowserDialog from "./FolderBrowserDialog";
 import SeekPreviewsPanel from "./SeekPreviewsPanel";
 
 // The Edit-Library dialog: a native modal <dialog> that lets an Admin correct a
@@ -51,6 +52,7 @@ export default function EditLibraryDialog({
   const [tab, setTab] = useState<EditLibraryTab>("general");
   const [name, setName] = useState(library.name);
   const [addPath, setAddPath] = useState("");
+  const [browsing, setBrowsing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<{ message: string; overlap: boolean } | null>(
@@ -220,6 +222,15 @@ export default function EditLibraryDialog({
                   <button
                     className="nav-link"
                     type="button"
+                    data-testid="edit-library-browse-folder"
+                    onClick={() => setBrowsing(true)}
+                    disabled={busy}
+                  >
+                    Browse
+                  </button>
+                  <button
+                    className="nav-link"
+                    type="button"
                     data-testid="edit-library-add-folder"
                     onClick={onAddFolder}
                     disabled={busy || !trimmedAddPath}
@@ -258,6 +269,14 @@ export default function EditLibraryDialog({
           </button>
         </footer>
       </div>
+
+      {browsing && (
+        <FolderBrowserDialog
+          initialPath={addPath}
+          onSelect={(selectedPath) => setAddPath(selectedPath)}
+          onClose={() => setBrowsing(false)}
+        />
+      )}
     </dialog>
   );
 }

@@ -5,24 +5,41 @@ import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "../auth/session";
 import type { ApiClient } from "../api/client";
+import { ApiError } from "../api/errors";
+import type { DirectoryListing, Library, ScanStatus } from "../api/types";
+import { LibrariesProvider } from "../browse/librariesContext";
 import { ServerInfoStateProvider } from "../serverInfoContext";
 import type { ServerState } from "../useServerInfo";
 
-// SetupScreen — first run (ADR-0013) plus the metadata-services decision that is
-// now a step of it (ADR-0032). The apiClient is the one seam; the router and the
-// real AuthProvider are live, so the auto-login-then-ask ordering is exercised
-// rather than assumed (the consent endpoint is Admin-only — asking before the
-// login lands would 403).
+// SetupScreen — first run (ADR-0013) plus the metadata-services decision
+// (ADR-0032) and the Add Libraries onboarding step. The apiClient is the one
+// seam; the router and the real AuthProvider are live, so the
+// auto-login-then-ask ordering is exercised rather than assumed (the consent
+// and library endpoints are Admin-only — calling them before the login lands
+// would 403).
 //
 // The behavior under test is the CONTROL guarantee: on a build that ships default
 // TMDB / fanart.tv credentials, the operator is asked before this server can use
 // them, is told the keys are not theirs, and is told they can supply their own.
 
-const { setup, getEnrichmentConsent, setEnrichmentConsent, login } = vi.hoisted(() => ({
+const {
+  setup,
+  getEnrichmentConsent,
+  setEnrichmentConsent,
+  login,
+  createLibrary,
+  scanLibrary,
+  browseDirectories,
+  listLibraries,
+} = vi.hoisted(() => ({
   setup: vi.fn(),
   getEnrichmentConsent: vi.fn(),
   setEnrichmentConsent: vi.fn(),
   login: vi.fn(),
+  createLibrary: vi.fn(),
+  scanLibrary: vi.fn(),
+  browseDirectories: vi.fn(),
+  listLibraries: vi.fn(),
 }));
 
 vi.mock("../api/client", async () => {
@@ -33,6 +50,10 @@ vi.mock("../api/client", async () => {
       setup: (...a: unknown[]) => setup(...a),
       getEnrichmentConsent: (...a: unknown[]) => getEnrichmentConsent(...a),
       setEnrichmentConsent: (...a: unknown[]) => setEnrichmentConsent(...a),
+      createLibrary: (...a: unknown[]) => createLibrary(...a),
+      scanLibrary: (...a: unknown[]) => scanLibrary(...a),
+      browseDirectories: (...a: unknown[]) => browseDirectories(...a),
+      listLibraries: (...a: unknown[]) => listLibraries(...a),
     },
   };
 });
@@ -48,17 +69,61 @@ function authStubClient(): ApiClient {
     setTokenDurable: () => {},
     setUnauthorizedHandler: () => {},
     verifySession: () => Promise.resolve({}),
-    serverInfo: () => Promise.resolve({ version: "test", supportedVersions: [1], features: {}, setupRequired: false }),
+    serverInfo: () =>
+      Promise.resolve({ version: "test", supportedVersions: [1], features: {}, setupRequired: false }),
     login: (...a: unknown[]) => login(...a),
   } as unknown as ApiClient;
 }
 
-function renderSetup(refresh: () => void = () => {}, state: ServerState = { status: "loading" }) {
+function makeLib(over: Partial<Library> = {}): Library {
+  return {
+    id: "lib-1",
+    name: "Movies",
+    kind: "movie",
+    rootFolders: [{ id: "r1", path: "/media/movies" }],
+    ...over,
+  };
+}
+
+function makeScanStatus(over: Partial<ScanStatus> = {}): ScanStatus {
+  return {
+    libraryId: "lib-1",
+    state: "running",
+    titleCount: 0,
+    titlesFound: 0,
+    filesFound: 0,
+    ...over,
+  };
+}
+
+const sampleListing: DirectoryListing = {
+  path: "/media",
+  parent: "/",
+  roots: [
+    { label: "Home", path: "/home/operator" },
+    { label: "/", path: "/" },
+  ],
+  directories: [
+    { name: "movies", path: "/media/movies", readable: true },
+    { name: "tv", path: "/media/tv", readable: true },
+  ],
+};
+
+function renderSetup(
+  refresh: () => void = () => {},
+  state: ServerState = { status: "loading" },
+  { withLibrariesProvider = false }: { withLibrariesProvider?: boolean } = {},
+) {
   function Wrapper({ children }: { children: ReactNode }) {
+    const inner = withLibrariesProvider ? (
+      <LibrariesProvider>{children}</LibrariesProvider>
+    ) : (
+      children
+    );
     return (
       <MemoryRouter initialEntries={["/setup"]}>
         <ServerInfoStateProvider state={state} refresh={refresh}>
-          <AuthProvider client={authStubClient()}>{children}</AuthProvider>
+          <AuthProvider client={authStubClient()}>{inner}</AuthProvider>
         </ServerInfoStateProvider>
       </MemoryRouter>
     );
@@ -81,7 +146,24 @@ async function createAdmin(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId("setup-submit"));
 }
 
+// Complete steps 1 and 2 (pre-seeded consent skips step 2) to land on step 3.
+async function reachLibrariesStep(user: ReturnType<typeof userEvent.setup>) {
+  getEnrichmentConsent.mockResolvedValue({ state: "granted", credentialSource: "operator" });
+  await createAdmin(user);
+  await waitFor(() =>
+    expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument(),
+  );
+}
+
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+    this.open = true;
+  });
+  HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  });
+
   window.localStorage.clear();
   setup.mockReset().mockResolvedValue({ user: { id: "u1", username: "operator", role: "admin" } });
   login.mockReset().mockResolvedValue({
@@ -90,6 +172,10 @@ beforeEach(() => {
   });
   getEnrichmentConsent.mockReset().mockResolvedValue({ state: "unset", credentialSource: "bootstrap" });
   setEnrichmentConsent.mockReset().mockResolvedValue({ state: "granted" });
+  createLibrary.mockReset().mockResolvedValue(makeLib());
+  scanLibrary.mockReset().mockResolvedValue(makeScanStatus());
+  browseDirectories.mockReset().mockResolvedValue(sampleListing);
+  listLibraries.mockReset().mockResolvedValue([]);
 });
 
 function readyState(setupClaimRequired?: boolean): ServerState {
@@ -181,7 +267,7 @@ describe("SetupScreen first-run metadata decision", () => {
     expect(note.textContent).toMatch(/no metadata API keys/i);
   });
 
-  it("records a grant and lands on Home", async () => {
+  it("records a grant and advances to the libraries step before landing on Home", async () => {
     const user = userEvent.setup();
     renderSetup();
     await createAdmin(user);
@@ -189,10 +275,14 @@ describe("SetupScreen first-run metadata decision", () => {
     await user.click(await screen.findByTestId("setup-metadata-enable"));
 
     await waitFor(() => expect(setEnrichmentConsent).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument());
+    expect(screen.queryByTestId("home")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
     await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
   });
 
-  it("records a decline and still lands on Home", async () => {
+  it("records a decline and advances to the libraries step before landing on Home", async () => {
     setEnrichmentConsent.mockResolvedValue({ state: "declined" });
     const user = userEvent.setup();
     renderSetup();
@@ -203,16 +293,35 @@ describe("SetupScreen first-run metadata decision", () => {
     // Declining is a RECORDED decision, not a skip: the server must be told, so
     // the catch-up gate does not re-ask a question already answered.
     await waitFor(() => expect(setEnrichmentConsent).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument());
+    expect(screen.queryByTestId("home")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
     await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
   });
 
-  it("does not re-ask when the decision was pre-seeded (headless deploy)", async () => {
+  it("does not re-ask when the decision was pre-seeded as granted, advancing straight to libraries", async () => {
     getEnrichmentConsent.mockResolvedValue({ state: "granted", credentialSource: "operator" });
     const user = userEvent.setup();
     renderSetup();
     await createAdmin(user);
 
+    await waitFor(() => expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument());
+    expect(screen.queryByTestId("setup-metadata-step")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("home")).not.toBeInTheDocument();
+    expect(setEnrichmentConsent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
     await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
+  });
+
+  it("does not re-ask when the decision was pre-seeded as declined, advancing straight to libraries", async () => {
+    getEnrichmentConsent.mockResolvedValue({ state: "declined", credentialSource: "bootstrap" });
+    const user = userEvent.setup();
+    renderSetup();
+    await createAdmin(user);
+
+    await waitFor(() => expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument());
     expect(screen.queryByTestId("setup-metadata-step")).not.toBeInTheDocument();
     expect(setEnrichmentConsent).not.toHaveBeenCalled();
   });
@@ -223,14 +332,17 @@ describe("SetupScreen first-run metadata decision", () => {
     renderSetup();
     await createAdmin(user);
 
-    // The admin exists; a failure on a secondary concern must not strand them on a
-    // form they already completed. Enrichment stays off — the server gate, not this
+    // The admin exists; a failure on a secondary concern skips the metadata step
+    // and moves on to libraries. Enrichment stays off — the server gate, not this
     // screen, is what holds that line.
-    await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument());
     expect(setEnrichmentConsent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
+    await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
   });
 
-  it("offers a way past a failed save rather than blocking setup", async () => {
+  it("offers a way past a failed save, advancing to the libraries step", async () => {
     setEnrichmentConsent.mockRejectedValue(new Error("boom"));
     const user = userEvent.setup();
     renderSetup();
@@ -240,6 +352,10 @@ describe("SetupScreen first-run metadata decision", () => {
     expect(await screen.findByTestId("setup-error")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("setup-metadata-skip"));
+    await waitFor(() => expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument());
+    expect(screen.queryByTestId("setup-error")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
     await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
   });
 
@@ -251,6 +367,7 @@ describe("SetupScreen first-run metadata decision", () => {
 
     expect(await screen.findByTestId("setup-error")).toBeInTheDocument();
     expect(screen.queryByTestId("setup-metadata-step")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-libraries-step")).not.toBeInTheDocument();
     expect(getEnrichmentConsent).not.toHaveBeenCalled();
   });
 
@@ -269,15 +386,184 @@ describe("SetupScreen first-run metadata decision", () => {
     expect(login).toHaveBeenCalledTimes(2);
   });
 
-  it("re-reads the server handshake once setup is finished, so setupRequired is not stale", async () => {
-    getEnrichmentConsent.mockResolvedValue({ state: "granted" });
+  it("re-reads the server handshake and libraries list only when setup finishes, so SetupGate never unmounts mid-wizard", async () => {
+    const refresh = vi.fn();
+    const user = userEvent.setup();
+    renderSetup(refresh, { status: "loading" }, { withLibrariesProvider: true });
+    await reachLibrariesStep(user);
+
+    // Mid-wizard (on Step 3): refreshServerInfo must NOT have run yet or
+    // SetupGate would unmount SetupScreen before the operator finishes.
+    expect(refresh).not.toHaveBeenCalled();
+    const callsBeforeDone = listLibraries.mock.calls.length;
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
+    await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(listLibraries.mock.calls.length).toBeGreaterThan(callsBeforeDone),
+    );
+  });
+});
+
+describe("SetupScreen first-run libraries step", () => {
+  it("allows finishing immediately with 0 libraries", async () => {
     const refresh = vi.fn();
     const user = userEvent.setup();
     renderSetup(refresh);
-    await createAdmin(user);
+    await reachLibrariesStep(user);
 
+    expect(screen.queryByTestId("setup-added-libraries")).not.toBeInTheDocument();
+    const doneButton = screen.getByTestId("setup-libraries-done");
+    expect(doneButton).toBeEnabled();
+    expect(doneButton).toHaveClass("nav-link");
+
+    await user.click(doneButton);
     await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
-    expect(refresh).toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(createLibrary).not.toHaveBeenCalled();
+  });
+
+  it("adds a library via kind picker and Browse folder dialog, starts a scan, shows it in the added list, and resets the form", async () => {
+    const user = userEvent.setup();
+    browseDirectories
+      .mockResolvedValueOnce(sampleListing)
+      .mockResolvedValueOnce({
+        path: "/media/movies",
+        parent: "/media",
+        roots: sampleListing.roots,
+        directories: [],
+      });
+    createLibrary.mockResolvedValueOnce(
+      makeLib({
+        id: "lib-movies",
+        name: "Movies",
+        kind: "movie",
+        rootFolders: [{ id: "r1", path: "/media/movies" }],
+      }),
+    );
+
+    renderSetup();
+    await reachLibrariesStep(user);
+
+    await user.click(screen.getByTestId("add-library-kind-movie"));
+    expect(screen.getByTestId("add-library-name-input")).toHaveValue("Movies");
+
+    // Browse for a folder via FolderBrowserDialog.
+    await user.click(screen.getByTestId("add-library-browse-folder"));
+    const movieEntry = await screen.findByRole("button", { name: "movies" });
+    await user.click(movieEntry);
+    await waitFor(() =>
+      expect(screen.getByTestId("folder-browser-current-path")).toHaveTextContent(
+        "/media/movies",
+      ),
+    );
+    await user.click(screen.getByTestId("folder-browser-select"));
+
+    expect(screen.getByTestId("add-library-path-input")).toHaveValue("/media/movies");
+
+    await user.click(screen.getByTestId("add-library-submit"));
+
+    await waitFor(() =>
+      expect(createLibrary).toHaveBeenCalledWith({
+        name: "Movies",
+        kind: "movie",
+        rootFolders: ["/media/movies"],
+      }),
+    );
+    expect(scanLibrary).toHaveBeenCalledWith("lib-movies");
+
+    // Library appears in the added list and the form resets back to the kind picker.
+    const addedList = await screen.findByTestId("setup-added-libraries");
+    const items = screen.getAllByTestId("setup-added-library");
+    expect(items).toHaveLength(1);
+    expect(addedList).toHaveTextContent("Movies");
+    expect(addedList).toHaveTextContent("/media/movies");
+    expect(screen.queryByTestId("add-library-details")).not.toBeInTheDocument();
+
+    // Done button becomes primary once at least one library has been added.
+    const doneButton = screen.getByTestId("setup-libraries-done");
+    expect(doneButton).toHaveClass("auth-submit");
+    await user.click(doneButton);
+    await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
+  });
+
+  it("adds multiple libraries in sequence with collision-avoiding auto-numbering", async () => {
+    const user = userEvent.setup();
+    createLibrary
+      .mockResolvedValueOnce(
+        makeLib({
+          id: "lib-tv-1",
+          name: "TV",
+          kind: "tv",
+          rootFolders: [{ id: "r1", path: "/media/tv" }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeLib({
+          id: "lib-tv-2",
+          name: "TV 2",
+          kind: "tv",
+          rootFolders: [{ id: "r2", path: "/media/tv-kids" }],
+        }),
+      );
+
+    renderSetup();
+    await reachLibrariesStep(user);
+
+    // First TV library → auto-fills "TV".
+    await user.click(screen.getByTestId("add-library-kind-tv"));
+    expect(screen.getByTestId("add-library-name-input")).toHaveValue("TV");
+    await user.type(screen.getByTestId("add-library-path-input"), "/media/tv");
+    await user.click(screen.getByTestId("add-library-submit"));
+
+    await waitFor(() => expect(screen.getAllByTestId("setup-added-library")).toHaveLength(1));
+    expect(screen.queryByTestId("add-library-details")).not.toBeInTheDocument();
+
+    // Second TV library → auto-fills "TV 2" using existingNames from addedLibraries.
+    await user.click(screen.getByTestId("add-library-kind-tv"));
+    expect(screen.getByTestId("add-library-name-input")).toHaveValue("TV 2");
+    await user.type(screen.getByTestId("add-library-path-input"), "/media/tv-kids");
+    await user.click(screen.getByTestId("add-library-submit"));
+
+    await waitFor(() => expect(screen.getAllByTestId("setup-added-library")).toHaveLength(2));
+    expect(createLibrary).toHaveBeenNthCalledWith(2, {
+      name: "TV 2",
+      kind: "tv",
+      rootFolders: ["/media/tv-kids"],
+    });
+    expect(scanLibrary).toHaveBeenNthCalledWith(1, "lib-tv-1");
+    expect(scanLibrary).toHaveBeenNthCalledWith(2, "lib-tv-2");
+
+    const items = screen.getAllByTestId("setup-added-library");
+    expect(items[0]).toHaveTextContent("TV");
+    expect(items[0]).toHaveTextContent("/media/tv");
+    expect(items[1]).toHaveTextContent("TV 2");
+    expect(items[1]).toHaveTextContent("/media/tv-kids");
+
+    await user.click(screen.getByTestId("setup-libraries-done"));
+    await waitFor(() => expect(screen.getByTestId("home")).toBeInTheDocument());
+  });
+
+  it("renders 409 FOLDER_OVERLAP inline without leaving the libraries step", async () => {
+    const user = userEvent.setup();
+    createLibrary.mockRejectedValueOnce(
+      new ApiError(409, "FOLDER_OVERLAP", "Folder overlaps an existing library."),
+    );
+
+    renderSetup();
+    await reachLibrariesStep(user);
+
+    await user.click(screen.getByTestId("add-library-kind-music"));
+    await user.type(screen.getByTestId("add-library-path-input"), "/media/music");
+    await user.click(screen.getByTestId("add-library-submit"));
+
+    const err = await screen.findByTestId("add-library-error");
+    expect(err).toHaveAttribute("data-overlap", "true");
+    expect(err).toHaveTextContent("Folder overlaps an existing library.");
+    expect(screen.getByTestId("setup-libraries-step")).toBeInTheDocument();
+    expect(screen.queryByTestId("home")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("setup-added-libraries")).not.toBeInTheDocument();
   });
 });
 

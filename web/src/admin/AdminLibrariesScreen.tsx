@@ -174,6 +174,7 @@ export default function AdminLibrariesScreen() {
 
       {addOpen && (
         <AddLibraryWizard
+          existingNames={all.map((lib) => lib.name)}
           onClose={() => setAddOpen(false)}
           onCreated={() => {
             setAddOpen(false);

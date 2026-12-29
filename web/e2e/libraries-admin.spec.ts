@@ -62,9 +62,10 @@ async function ensureAdmin(request: APIRequestContext): Promise<void> {
   }
 }
 
-// addLibrary drives the Add-Library wizard end-to-end: open it, pick the kind,
-// name the library, give it a root path, and click Add. Leaves the (reloaded)
-// list showing the new row.
+// addLibrary drives the single-page Add Library dialog end-to-end: open it,
+// pick the kind (which reveals the name & path fields on the same page), fill
+// the name and root path, and click Add. Leaves the (reloaded) list showing
+// the new row.
 async function addLibrary(
   page: Page,
   kind: "movie" | "tv" | "music",
@@ -74,9 +75,7 @@ async function addLibrary(
   await page.getByTestId("add-library-button").click();
   await expect(page.getByTestId("add-library-dialog")).toBeVisible();
   await page.getByTestId(`add-library-kind-${kind}`).click();
-  await page.getByTestId("add-library-next").click();
   await page.getByTestId("add-library-name-input").fill(name);
-  await page.getByTestId("add-library-next").click();
   await page.getByTestId("add-library-path-input").fill(path);
   await page.getByTestId("add-library-submit").click();
 }
@@ -162,19 +161,17 @@ test.describe.serial("admin: libraries & scanning", () => {
       .filter({ has: page.getByTestId("admin-library-name").filter({ hasText: name }) });
     await expect(row).toBeVisible();
 
-    // Trigger an incremental scan (Scan lives in the row's ⋮ menu) and poll the
-    // status to idle with titles found.
-    await row.getByTestId("library-menu-toggle").click();
-    await row.getByTestId("scan-button").click();
+    // Adding a library automatically starts a background scan; poll until the
+    // scan settles to idle with titles found.
     const scanStatus = row.getByTestId("scan-status");
-    await expect
-      .poll(async () => scanStatus.getAttribute("data-state"), { timeout: 15000 })
-      .toBe("idle");
     await expect
       .poll(async () =>
         Number(await row.getByTestId("scan-title-count").innerText()),
-      )
+      { timeout: 15000 })
       .toBeGreaterThan(0);
+    await expect
+      .poll(async () => scanStatus.getAttribute("data-state"), { timeout: 15000 })
+      .toBe("idle");
 
     // Capture the library id so we can confirm the titles are browsable.
     const libId = await row.getAttribute("data-library-id");
@@ -223,13 +220,11 @@ test.describe.serial("admin: libraries & scanning", () => {
       .filter({ has: page.getByTestId("admin-library-name").filter({ hasText: baseName }) });
     await expect(baseRow).toBeVisible();
 
-    // Now the conflicting add — the wizard should surface the overlap inline on
-    // the path page and stay open (no crash, no dup row).
+    // Now the conflicting add — the dialog should surface the overlap inline
+    // and stay open (no crash, no dup row).
     await page.getByTestId("add-library-button").click();
     await page.getByTestId("add-library-kind-movie").click();
-    await page.getByTestId("add-library-next").click();
     await page.getByTestId("add-library-name-input").fill(`Overlap Dup ${Date.now()}`);
-    await page.getByTestId("add-library-next").click();
     await page.getByTestId("add-library-path-input").fill(fixturesDir);
     await page.getByTestId("add-library-submit").click();
 

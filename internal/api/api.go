@@ -613,6 +613,12 @@ func Handler(deps Deps) http.Handler {
 	mux.HandleFunc("/transcoding",
 		requireMethod(http.MethodGet, requireAuth(deps.Auth, requireAdmin(handleTranscoding(deps)))))
 
+	// GET /filesystem/directories: Admin-only host directory browser used when
+	// picking Library root folders. Strictly honors the OS permissions of the user
+	// running obelo-server.
+	mux.HandleFunc("/filesystem/directories",
+		requireMethod(http.MethodGet, requireAuth(deps.Auth, requireAdmin(handleFilesystemDirectories()))))
+
 	// GET /files/{id}/download: the sessionless direct-file stream behind the
 	// "Open in VLC" affordance. Auth is bearer OR ?token= (an external player on a
 	// downloaded .xspf cannot send a header or the media cookie). Original bytes,

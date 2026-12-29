@@ -537,6 +537,36 @@ Errors: `400 BAD_REQUEST` `"invalid cursor"` (garbled), `410 RESYNC` (a `since` 
 | `GET /libraries/{id}/scan` — [Public] | → `200` status with `titleCount`. The poll fallback for `scanProgress`. |
 | `POST /{titles\|shows\|albums\|artists}/{id}/scan` — [Admin] | Targeted scan ([ADR-0030](./adr/0030-targeted-scan-scope-from-existing-file-folders.md)). No body. → `202` status (SSE `scanProgress` carries `scope`). Errors: `404 "item not found"`, `409 NO_FILES` (all Files Missing), `500`. Shares the per-Library scan lock. |
 
+#### GET /filesystem/directories — [Admin]
+
+`?path=<absPath>&showHidden=<bool>`
+
+Browse directories on the server host filesystem to pick Library root folders. Bearer + admin only (`401 UNAUTHORIZED` when unauthenticated; `403 FORBIDDEN` for `member` / `remote` roles; `405 METHOD_NOT_ALLOWED` with `Allow: GET` for non-GET). Strictly honors the OS and filesystem permissions of the user running `obelo-server`.
+
+- **`path`** (optional) — absolute path on the server host to list, normalized with `filepath.Clean`. When omitted (or empty on POSIX), defaults to the server process user's home directory (`os.UserHomeDir()`), falling back to `/` on POSIX or the virtual drive-roots listing on Windows if the home directory cannot be resolved or read. On Windows, passing `?path=` explicitly returns the virtual drive-roots listing (`path: ""`, `parent` omitted). Relative paths are refused with `400 BAD_REQUEST`.
+- **`showHidden`** (optional boolean: `true`/`1` vs `false`/`0`/absent, default `false`) — when `false`, omits dot-prefixed directories (and on Windows, directories carrying the `FILE_ATTRIBUTE_HIDDEN` attribute). Invalid values return `400 BAD_REQUEST`.
+
+```json
+{
+  "path": "/Users/alice",
+  "parent": "/Users",
+  "roots": [
+    { "label": "Home", "path": "/Users/alice" },
+    { "label": "/", "path": "/" }
+  ],
+  "directories": [
+    { "name": "Media", "path": "/Users/alice/Media", "readable": true }
+  ]
+}
+```
+
+- **`parent`** is omitted at POSIX `/` and at the Windows virtual drives-list level (`path: ""`). At a Windows drive root such as `C:\`, `parent` is `""` so navigating up reaches the drives-list view.
+- **`roots`** lists quick-navigation shortcuts (the server user's Home directory if readable, plus `/` on POSIX or available drive roots on Windows), deduplicated when Home equals a root.
+- **`directories`** contains child subdirectories only (never regular files), sorted alphabetically case-insensitively with an exact-case tie-break. Symlinks resolving to directories are included; broken symlinks and symlinks to regular files are omitted. Each entry reports `readable` (`true`/`false`) for the server OS user; an unreadable child directory is marked `readable: false` and never fails the parent listing.
+- Manually entered absolute paths for unmounted volumes remain accepted by `POST /libraries` and `PATCH /libraries/{id}`.
+
+Errors: `400 BAD_REQUEST` (relative path, invalid path, regular file path, invalid `showHidden`), `401 UNAUTHORIZED`, `403 FORBIDDEN` (non-admin role, or requested directory unreadable due to OS permissions), `404 NOT_FOUND` (directory does not exist), `405 METHOD_NOT_ALLOWED`, `500 INTERNAL`.
+
 ### 3.4 Browse — movies / TV / music
 
 **`titleSummaryJSON`** — the browse-grid row, reused by search (movies/episodes/tracks) and collection/playlist members:

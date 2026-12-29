@@ -138,7 +138,7 @@ describe("AdminLibrariesScreen", () => {
     expect(screen.getByTestId("scan-all-button")).toBeDisabled();
   });
 
-  it("adds a library through the wizard (kind → name → path → Add)", async () => {
+  it("adds a library through the single-page dialog and starts a background scan", async () => {
     const user = userEvent.setup();
     listLibraries
       .mockResolvedValueOnce([])
@@ -146,6 +146,7 @@ describe("AdminLibrariesScreen", () => {
         lib({ id: "libtv", name: "Shows", kind: "tv", rootFolders: [{ id: "r9", path: "/tv" }] }),
       ]);
     createLibrary.mockResolvedValue(lib({ id: "libtv", name: "Shows", kind: "tv" }));
+    scanLibrary.mockResolvedValue(status({ libraryId: "libtv", state: "running" }));
 
     renderWithAuth(<AdminLibrariesScreen />, { initialEntries: ["/admin"] });
     await waitFor(() =>
@@ -153,13 +154,14 @@ describe("AdminLibrariesScreen", () => {
     );
 
     await user.click(screen.getByTestId("add-library-button"));
-    // Page 1: pick a kind, then Next.
+    // Initially only the kind picker is visible.
+    expect(screen.queryByTestId("add-library-name-input")).not.toBeInTheDocument();
+    // Pick TV → auto-fills "TV" and reveals name + path on the same page.
     await user.click(screen.getByTestId("add-library-kind-tv"));
-    await user.click(screen.getByTestId("add-library-next"));
-    // Page 2: name, then Next.
-    await user.type(screen.getByTestId("add-library-name-input"), "Shows");
-    await user.click(screen.getByTestId("add-library-next"));
-    // Page 3: path, then Add.
+    const nameInput = screen.getByTestId("add-library-name-input");
+    expect(nameInput).toHaveValue("TV");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Shows");
     await user.type(screen.getByTestId("add-library-path-input"), "/tv");
     await user.click(screen.getByTestId("add-library-submit"));
 
@@ -170,6 +172,7 @@ describe("AdminLibrariesScreen", () => {
         rootFolders: ["/tv"],
       }),
     );
+    expect(scanLibrary).toHaveBeenCalledWith("libtv");
     // Dialog closes and the new library appears after reload.
     await waitFor(() =>
       expect(screen.queryByTestId("add-library-dialog")).not.toBeInTheDocument(),
@@ -177,25 +180,32 @@ describe("AdminLibrariesScreen", () => {
     await waitFor(() => expect(screen.getByText("Shows")).toBeInTheDocument());
   });
 
-  it("Next is gated until each wizard page is valid", async () => {
+  it("auto-fills collision-free names from existing libraries and gates Add until valid", async () => {
     const user = userEvent.setup();
-    listLibraries.mockResolvedValue([]);
+    listLibraries.mockResolvedValue([
+      lib({ id: "lib1", name: "Movies", kind: "movie" }),
+    ]);
     renderWithAuth(<AdminLibrariesScreen />, { initialEntries: ["/admin"] });
     await waitFor(() =>
-      expect(screen.getByTestId("admin-libraries-empty")).toBeInTheDocument(),
+      expect(screen.getByTestId("admin-library-row")).toBeInTheDocument(),
     );
 
     await user.click(screen.getByTestId("add-library-button"));
-    // No kind chosen yet → Next disabled.
-    expect(screen.getByTestId("add-library-next")).toBeDisabled();
+    // No kind chosen yet → Add disabled, details hidden.
+    expect(screen.getByTestId("add-library-submit")).toBeDisabled();
+    expect(screen.queryByTestId("add-library-name-input")).not.toBeInTheDocument();
+
+    // Existing "Movies" library causes Movies auto-fill to pick "Movies 2".
     await user.click(screen.getByTestId("add-library-kind-movie"));
-    expect(screen.getByTestId("add-library-next")).toBeEnabled();
-    await user.click(screen.getByTestId("add-library-next"));
-    // Empty name → Next disabled.
-    expect(screen.getByTestId("add-library-next")).toBeDisabled();
+    expect(screen.getByTestId("add-library-name-input")).toHaveValue("Movies 2");
+    // Still missing a valid absolute path → Add stays disabled.
+    expect(screen.getByTestId("add-library-submit")).toBeDisabled();
+
+    await user.type(screen.getByTestId("add-library-path-input"), "/media/movies-2");
+    expect(screen.getByTestId("add-library-submit")).toBeEnabled();
   });
 
-  it("renders a readable inline overlap error in the wizard (no crash)", async () => {
+  it("renders a readable inline overlap error in the Add Library dialog (no crash)", async () => {
     const user = userEvent.setup();
     listLibraries.mockResolvedValue([]);
     createLibrary.mockRejectedValue(
@@ -209,9 +219,9 @@ describe("AdminLibrariesScreen", () => {
 
     await user.click(screen.getByTestId("add-library-button"));
     await user.click(screen.getByTestId("add-library-kind-movie"));
-    await user.click(screen.getByTestId("add-library-next"));
-    await user.type(screen.getByTestId("add-library-name-input"), "Films");
-    await user.click(screen.getByTestId("add-library-next"));
+    const nameInput = screen.getByTestId("add-library-name-input");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Films");
     await user.type(screen.getByTestId("add-library-path-input"), "/films");
     await user.click(screen.getByTestId("add-library-submit"));
 
@@ -330,12 +340,12 @@ describe("AdminLibrariesScreen", () => {
     );
     await waitFor(() => expect(screen.getByTestId("shared-libraries")).toHaveTextContent("Movies"));
 
-    // Create: the wizard (kind → name → path → Add).
+    // Create via the single-page Add Library dialog.
     await user.click(screen.getByTestId("add-library-button"));
     await user.click(await screen.findByTestId("add-library-kind-tv"));
-    await user.click(screen.getByTestId("add-library-next"));
-    await user.type(screen.getByTestId("add-library-name-input"), "Shows");
-    await user.click(screen.getByTestId("add-library-next"));
+    const addName = screen.getByTestId("add-library-name-input");
+    await user.clear(addName);
+    await user.type(addName, "Shows");
     await user.type(screen.getByTestId("add-library-path-input"), "/tv");
     await user.click(screen.getByTestId("add-library-submit"));
     await waitFor(() =>

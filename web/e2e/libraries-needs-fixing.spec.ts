@@ -151,12 +151,10 @@ test.describe.serial("admin: the Needs-Fixing queue & devices", () => {
     await page.goto("/admin");
     await expect(page.getByTestId("admin-libraries")).toBeVisible();
     const name = `Attention E2E ${Date.now()}`;
-    // Add via the wizard: pick the Movie kind, name it, give it the root path.
+    // Add via the single-page dialog: pick the Movie kind, name it, give it the root path.
     await page.getByTestId("add-library-button").click();
     await page.getByTestId("add-library-kind-movie").click();
-    await page.getByTestId("add-library-next").click();
     await page.getByTestId("add-library-name-input").fill(name);
-    await page.getByTestId("add-library-next").click();
     await page.getByTestId("add-library-path-input").fill(fixturesDir);
     await page.getByTestId("add-library-submit").click();
 
@@ -167,13 +165,8 @@ test.describe.serial("admin: the Needs-Fixing queue & devices", () => {
     const libId = await row.getAttribute("data-library-id");
     expect(libId).toBeTruthy();
 
-    // Scan lives in the row's ⋮ menu (it moved there in the Libraries redesign).
-    await row.getByTestId("library-menu-toggle").click();
-    await row.getByTestId("scan-button").click();
-    // Wait for the scan to actually FIND titles (not just for the indicator to
-    // read idle — a never-scanned row already shows idle on mount, so polling
-    // data-state alone races the scan). titlesFound > 0 means the catalog is
-    // populated, so the queue's reads that follow won't see a stale empty.
+    // Creation automatically kicks off a scan; wait for it to find titles so
+    // the catalog is populated before checking the Needs Fixing queue.
     await expect
       .poll(async () => Number(await row.getByTestId("scan-title-count").innerText()), {
         timeout: 15000,
